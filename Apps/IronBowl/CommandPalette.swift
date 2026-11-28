@@ -353,6 +353,36 @@ final class CommandPaletteController {
                 app?.workCalendar.setOvertimeHours(2.0)
             },
             PaletteCommand(
+                id: "op.overtime.plus4",
+                title: "今日加班设为 +4 小时",
+                subtitle: "设置今天加班 4 小时并更新下班提醒",
+                keywords: ["overtime", "加班", "4h", "周末"],
+                systemImage: "clock.badge.plus",
+                badge: "工作时间"
+            ) { [weak app] in
+                app?.workCalendar.setOvertimeHours(4.0)
+            },
+            PaletteCommand(
+                id: "op.overtime.plus8",
+                title: "今日加班设为 +8 小时",
+                subtitle: "适用于周末或节假日全天加班",
+                keywords: ["overtime", "加班", "8h", "周末"],
+                systemImage: "clock.badge.plus",
+                badge: "工作时间"
+            ) { [weak app] in
+                app?.workCalendar.setOvertimeHours(8.0)
+            },
+            PaletteCommand(
+                id: "op.overtime.custom",
+                title: "自定义今日加班时长…",
+                subtitle: "自由输入加班小时数、查看打卡起点与预计下班时间",
+                keywords: ["overtime", "custom", "自定义", "加班", "周末"],
+                systemImage: "slider.horizontal.3",
+                badge: "工作时间"
+            ) { [weak app] in
+                app?.showOvertimeEditorSheet = true
+            },
+            PaletteCommand(
                 id: "op.overtime.clear",
                 title: "清除今日加班时长",
                 subtitle: "恢复默认下班时间与目标工时",

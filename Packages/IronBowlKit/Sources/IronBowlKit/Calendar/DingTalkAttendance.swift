@@ -234,12 +234,13 @@ public enum DingTalkAttendance {
             var onDutyResult: String = ""
             var clockOut: Date?
             var offDutyResult: String = ""
+            var untypedTimes: [(date: Date, result: String)] = []
         }
 
         var grouped: [String: Accumulator] = [:]
 
         for rec in records {
-            guard let checkType = rec["checkType"] as? String else { continue }
+            let checkType = (rec["checkType"] as? String) ?? ""
             let timeResult = (rec["timeResult"] as? String) ?? ""
             let ms = (rec["userCheckTime"] as? NSNumber)?.doubleValue
             let checkDate: Date? = (timeResult != "NotSigned" && (ms ?? 0) > 0)
@@ -285,25 +286,36 @@ public enum DingTalkAttendance {
                 } else if acc.clockOut == nil && acc.offDutyResult.isEmpty {
                     acc.offDutyResult = timeResult
                 }
+            } else if let checkDate {
+                acc.untypedTimes.append((date: checkDate, result: timeResult))
             }
             grouped[dayKey] = acc
         }
 
-        return grouped.mapValues { acc in
-            DingTalkDayAttendance(
-                date: "",
+        return grouped.map { (key, rawAcc) in
+            var acc = rawAcc
+            if !acc.untypedTimes.isEmpty {
+                let sorted = acc.untypedTimes.sorted { $0.date < $1.date }
+                if acc.clockIn == nil, let earliest = sorted.first {
+                    acc.clockIn = earliest.date
+                    if acc.onDutyResult.isEmpty {
+                        acc.onDutyResult = earliest.result.isEmpty ? "Normal" : earliest.result
+                    }
+                }
+                if acc.clockOut == nil, let latest = sorted.last,
+                   let ci = acc.clockIn, latest.date > ci {
+                    acc.clockOut = latest.date
+                    if acc.offDutyResult.isEmpty {
+                        acc.offDutyResult = latest.result.isEmpty ? "Normal" : latest.result
+                    }
+                }
+            }
+            return (key, DingTalkDayAttendance(
+                date: key,
                 clockIn: acc.clockIn,
                 clockOut: acc.clockOut,
                 onDutyResult: acc.onDutyResult,
                 offDutyResult: acc.offDutyResult
-            )
-        }.map { (key, val) in
-            (key, DingTalkDayAttendance(
-                date: key,
-                clockIn: val.clockIn,
-                clockOut: val.clockOut,
-                onDutyResult: val.onDutyResult,
-                offDutyResult: val.offDutyResult
             ))
         }.reduce(into: [:]) { $0[$1.0] = $1.1 }
     }

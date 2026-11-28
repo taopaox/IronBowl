@@ -373,3 +373,63 @@ import Testing
     await scheduler.runNow(taskID: task.id)
     scheduler.dismissActiveClockOutReminders()
 }
+
+@MainActor @Test func beforeWorkEndAndClockOutReminderTriggerOnWeekendOvertime() async throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "scheduler-weekend-ot-\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let db = try AppDatabase(url: url, migrations: [])
+    let settings = SettingsStore(database: db)
+    settings[WorkCalendar.weekdaysKey] = [2, 3, 4, 5, 6]
+    settings[WorkCalendar.startKey] = "09:00"
+    settings[WorkCalendar.endKey] = "18:00"
+    settings[WorkCalendar.lunchMinutesKey] = 60
+
+    let workCal = WorkCalendar(database: db, settings: settings)
+    let reminders = ReminderCenter(database: db)
+    let scheduler = TaskScheduler(
+        database: db,
+        settings: settings,
+        workCalendar: workCal,
+        reminders: reminders
+    )
+
+    let cal = Calendar.current
+    // 2026-11-28 为周六
+    let satMorning = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 10, minute: 0))!
+    let clockIn = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 9, minute: 44))!
+    workCal.setClockIn(clockIn, on: satMorning)
+
+    let task = ScheduledTask(
+        id: "weekend.clockout",
+        name: "打卡提醒",
+        actionID: TaskScheduler.coreClockOutReminderActionID,
+        isEnabled: true,
+        schedule: TaskSchedule(kind: .beforeWorkEnd, minutesBeforeWorkEnd: 5),
+        misfirePolicy: .runIfMissedToday,
+        notifyStyle: .cornerCard
+    )
+    scheduler.saveTask(task, now: satMorning)
+
+    // 1. 周六未设置加班：跳过周六，下一次为下周一 11-30 17:55
+    let nextWithoutOT = scheduler.tasks.first(where: { $0.id == task.id })?.nextRunAt
+    #expect(nextWithoutOT == cal.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 17, minute: 55)))
+
+    // 2. 周六设置加班 4h（09:44 + 4h = 13:44 下班），重算后应在周六 13:39 触发
+    workCal.setOvertimeHours(4, on: satMorning)
+    scheduler.recomputeNextRuns(now: satMorning)
+    let expectedFire = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 13, minute: 39))!
+    #expect(scheduler.tasks.first(where: { $0.id == task.id })?.nextRunAt == expectedFire)
+
+    // 3. 到点 tick() 正常触发下班打卡提醒并记录历史
+    scheduler.tick(now: expectedFire.addingTimeInterval(10))
+    try await Task.sleep(for: .milliseconds(150))
+    reminders.dismiss(id: "scheduler.clockout.\(task.id)")
+    #expect(scheduler.recentRuns.first(where: { $0.taskID == task.id })?.status == .succeeded)
+    #expect(reminders.history.contains(where: { $0.reminderID == "scheduler.clockout.\(task.id)" }))
+
+    // 4. 清除加班后重算回下周一
+    workCal.setOvertimeHours(0, on: satMorning)
+    scheduler.recomputeNextRuns(now: satMorning)
+    #expect(scheduler.tasks.first(where: { $0.id == task.id })?.nextRunAt
+        == cal.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 17, minute: 55)))
+}

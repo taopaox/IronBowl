@@ -120,6 +120,8 @@ final class AppModel {
     var pageDeckResetToken = 0
     /// 主窗口关闭后闲置收缩后台页面缓存的触发令牌。
     var pageDeckTrimToken = 0
+    /// 首页卡片或命令面板呼出自定义加班编辑弹窗。
+    var showOvertimeEditorSheet = false
     /// 菜单栏倒计时用的时钟，每 30 秒更新。
     var now = Date()
     @ObservationIgnored private var clock: Timer?
@@ -444,7 +446,7 @@ final class AppModel {
     var availableMenuBarItems: [MenuBarItem] {
         let core = MenuBarItem(id: "core.offwork", title: "离下班还有多久") { [weak self] in
             let now = Date()
-            guard let self, workCalendar.isWorkday(now), let end = workCalendar.effectiveWorkEnd(on: now), end > now else { return nil }
+            guard let self, workCalendar.hasActiveWorkSchedule(on: now), let end = workCalendar.effectiveWorkEnd(on: now), end > now else { return nil }
             return "距下班 " + countdown(to: end, from: now)
         }
         return [core] + enabledPlugins.flatMap(\.menuBarItems)
@@ -465,7 +467,7 @@ final class AppModel {
 
         for id in settings[AppKeys.menuBarItems] {
             if id == "core.offwork" {
-                guard workCalendar.isWorkday(current),
+                guard workCalendar.hasActiveWorkSchedule(on: current),
                       let end = workCalendar.effectiveWorkEnd(on: current),
                       end > current else { continue }
                 let ot = workCalendar.overtimeHours(on: current)

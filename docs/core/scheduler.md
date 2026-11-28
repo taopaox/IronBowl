@@ -9,7 +9,7 @@
 | 类型 | 说明 | 计算规则 |
 | :--- | :--- | :--- |
 | `.workdays` | 仅工作日 | 结合 `WorkCalendar.isWorkday(_:)`（含法定节假日与调休补班），从当前日期向后找到最早大于参考时刻的 `hour:minute` |
-| `.beforeWorkEnd` | 下班前（工作日） | 结合 `WorkCalendar.isWorkday(_:)` 与 `WorkCalendar.effectiveWorkEnd(on:)`（含弹性打卡与计划加班，支持跨零点加班），提前 `minutesBeforeWorkEnd`（默认 `5` 分钟）触发 |
+| `.beforeWorkEnd` | 下班前（含加班日） | 结合 `WorkCalendar.hasActiveWorkSchedule(on:)` 与 `WorkCalendar.effectiveWorkEnd(on:)`（含弹性打卡、工作日加班与休息日加班，支持跨零点加班），提前 `minutesBeforeWorkEnd`（默认 `5` 分钟）触发 |
 | `.daily` | 每天 | 每天固定 `hour:minute` |
 | `.weekly` | 每周指定日期 | 按 `weekdays`（1=周日…7=周六）在指定星期几的 `hour:minute` 触发 |
 | `.interval` | 每隔固定分钟 | 按 `intervalMinutes` 固定时间间隔循环触发 |

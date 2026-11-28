@@ -48,7 +48,7 @@ public final class ZentaoLogPlugin: IronBowlPlugin {
     public var sidebarBadge: SidebarBadge? {
         guard let model, model.isConfigured else { return nil }
         let today = Date()
-        guard model.context.workCalendar.isWorkday(today), !model.todaySubmitted else { return nil }
+        guard model.context.workCalendar.hasActiveWorkSchedule(on: today), !model.todaySubmitted else { return nil }
         if model.pendingHours(on: today) > 0 {
             return SidebarBadge("草稿", color: DS.warning)
         }
@@ -408,7 +408,7 @@ public final class ZentaoLogPlugin: IronBowlPlugin {
         guard let model, let scheduler else { return [] }
         return [
             MenuBarItem(id: "zentao.status", title: "今天的日志状态（✓ 已写 / ● 未写）") {
-                model.todaySubmitted ? "✓" : (model.context.workCalendar.isWorkday(Date()) ? "●" : nil)
+                model.todaySubmitted ? "✓" : (model.context.workCalendar.hasActiveWorkSchedule(on: Date()) ? "●" : nil)
             },
             MenuBarItem(id: "zentao.commits", title: "今天的提交数") {
                 model.todayCommitCount.map { "\($0)次" }
@@ -523,7 +523,7 @@ final class LogReminderScheduler {
 
     func shouldRemind(today: String, now: Date) -> Bool {
         if settings[LogKeys.skipDate] == today || model.todaySubmitted { return false }
-        return model.context.workCalendar.isWorkday(now) || settings[LogKeys.remindOnOffDays]
+        return model.context.workCalendar.hasActiveWorkSchedule(on: now) || settings[LogKeys.remindOnOffDays]
     }
 
     /// 下一个会弹出的提醒时间。

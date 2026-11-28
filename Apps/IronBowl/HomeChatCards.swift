@@ -28,28 +28,27 @@ enum HomeCardCatalog {
                 value: {
                     let _ = app.now
                     let today = Date()
-                    if cal.isWorkday(today) {
+                    if cal.hasActiveWorkSchedule(on: today) {
                         guard let end = cal.effectiveWorkEnd(on: today), end > today else { return "已下班" }
                         return remainingTimeText(to: end, from: today) + "后"
                     }
-                    let ot = cal.overtimeHours(on: today)
-                    return ot > 0 ? "加班 \(WorkCalendar.hoursText(ot))h" : "已下班"
+                    if let clockIn = cal.clockIn(on: today) {
+                        return "已打卡 \(WorkCalendar.hmText(clockIn))"
+                    }
+                    return "休息中"
                 },
                 detail: {
                     let _ = app.now
                     let today = Date()
-                    let text: String
-                    if cal.isWorkday(today) {
-                        text = cal.scheduleText(on: today)
-                    } else if cal.overtimeHours(on: today) > 0 {
-                        text = "休息日加班"
-                    } else {
-                        text = cal.scheduleText(on: today)
-                    }
-                    guard app.settings[WorkCalendar.dingtalkEnabledKey],
+                    let text = cal.scheduleText(on: today)
+                    guard cal.hasActiveWorkSchedule(on: today),
+                          app.settings[WorkCalendar.dingtalkEnabledKey],
                           cal.clockIn(on: today) == nil,
                           cal.attendanceIssue?.needsUserAction == true else { return text }
                     return text + " · 钉钉同步不可用"
+                },
+                action: { [weak app] in
+                    app?.showOvertimeEditorSheet = true
                 }
             ),
         ]

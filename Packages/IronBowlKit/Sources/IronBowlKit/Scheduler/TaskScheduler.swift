@@ -361,10 +361,15 @@ public final class TaskScheduler {
         if let end = workCalendar.effectiveWorkEnd(on: now),
            let offWorkText = workCalendar.offWorkTimeText(on: now) {
             let remainingMinutes = Int(ceil(end.timeIntervalSince(now) / 60))
+            let isOffDayOT = workCalendar.isOffDayOvertime(on: now)
             if remainingMinutes > 0 {
-                return "距离今日下班（\(offWorkText)）还有约 \(remainingMinutes) 分钟，请记得下班打卡。"
+                return isOffDayOT
+                    ? "距离今日加班下班（\(offWorkText)）还有约 \(remainingMinutes) 分钟，请记得下班打卡。"
+                    : "距离今日下班（\(offWorkText)）还有约 \(remainingMinutes) 分钟，请记得下班打卡。"
             }
-            return "已到今日下班时间（\(offWorkText)），别忘了下班打卡！"
+            return isOffDayOT
+                ? "已到今日加班下班时间（\(offWorkText)），别忘了下班打卡！"
+                : "已到今日下班时间（\(offWorkText)），别忘了下班打卡！"
         }
         return "快到下班时间了，请记得下班打卡。"
     }
@@ -563,7 +568,11 @@ public final class TaskScheduler {
             let decision = Self.evaluateDue(
                 task: task,
                 now: now,
-                isWorkday: { self.workCalendar.isWorkday($0) },
+                isWorkday: { day in
+                    task.schedule.kind == .beforeWorkEnd
+                        ? self.workCalendar.hasActiveWorkSchedule(on: day)
+                        : self.workCalendar.isWorkday(day)
+                },
                 workEndOnDay: { self.workCalendar.effectiveWorkEnd(on: $0) }
             )
             switch decision {

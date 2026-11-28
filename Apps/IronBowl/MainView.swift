@@ -65,6 +65,12 @@ struct MainView: View {
         .frame(minWidth: 860, minHeight: 600)
         .id(app.fontScale)
         .environment(\.locale, CN.locale)
+        .sheet(isPresented: $app.showOvertimeEditorSheet) {
+            DSOvertimeEditorView(workCalendar: app.workCalendar, date: Date()) {
+                app.showOvertimeEditorSheet = false
+            }
+            .frame(width: DS.s(320))
+        }
     }
 
     @ViewBuilder
@@ -1313,9 +1319,10 @@ private struct ResourceMeterRow: View {
     }
 }
 
-/// 侧栏底部的小卡：今日上班时间、下班时间与下班倒计时。
+/// 侧栏底部的小卡：今日上班时间、下班时间、下班倒计时与周末/自定义加班快捷入口。
 private struct TodayCard: View {
     let app: AppModel
+    @State private var showOvertimePopover = false
 
     var body: some View {
         let _ = app.now
@@ -1323,8 +1330,11 @@ private struct TodayCard: View {
         let cal = app.workCalendar
         let info = cal.dayInfo(now)
         let ot = cal.overtimeHours(on: now)
+        let hasSchedule = cal.hasActiveWorkSchedule(on: now)
         let end = cal.effectiveWorkEnd(on: now)
-        let hasClockIn = cal.clockIn(on: now) != nil
+        let clockIn = cal.clockIn(on: now)
+        let hasClockIn = clockIn != nil
+        let hasClockOut = cal.clockOut(on: now) != nil
 
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 4) {
@@ -1335,32 +1345,55 @@ private struct TodayCard: View {
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     if ot > 0 {
-                        Text("加班 +\(WorkCalendar.hoursText(ot))h")
-                            .font(DS.font(11.5, .medium).monospacedDigit())
-                            .foregroundStyle(.purple)
-                            .lineLimit(1)
-                    } else if hasClockIn {
-                        Text("已打卡")
-                            .font(DS.font(11))
-                            .foregroundStyle(DS.success)
-                            .lineLimit(1)
+                        overtimeBadgeButton("加班 +\(WorkCalendar.hoursText(ot))h")
+                    } else {
+                        if hasClockIn {
+                            Text("已打卡")
+                                .font(DS.font(11))
+                                .foregroundStyle(DS.success)
+                                .lineLimit(1)
+                        }
+                        Button {
+                            showOvertimePopover = true
+                        } label: {
+                            Text("+加班")
+                                .font(DS.font(10.5, .medium))
+                                .foregroundStyle(DS.textSecondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(DS.well, in: .capsule)
+                                .overlay { Capsule().strokeBorder(DS.border) }
+                        }
+                        .buttonStyle(.plain)
+                        .help("设置今日加班时长")
                     }
                 } else {
-                    Text(info.name ?? "今天休息")
+                    Text(ot > 0 ? "\(info.name ?? "周末")加班" : (info.name ?? "今天休息"))
                         .font(DS.font(12))
                         .foregroundStyle(DS.textSecondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     if ot > 0 {
-                        Text("加班 +\(WorkCalendar.hoursText(ot))h")
-                            .font(DS.font(11.5, .medium).monospacedDigit())
-                            .foregroundStyle(.purple)
-                            .lineLimit(1)
+                        overtimeBadgeButton("加班 +\(WorkCalendar.hoursText(ot))h")
+                    } else {
+                        Button {
+                            showOvertimePopover = true
+                        } label: {
+                            Text(info.kind == .weekend ? "周末加班" : "记加班")
+                                .font(DS.font(10.5, .medium))
+                                .foregroundStyle(.purple)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.purple.opacity(0.1), in: .capsule)
+                                .overlay { Capsule().strokeBorder(Color.purple.opacity(0.35)) }
+                        }
+                        .buttonStyle(.plain)
+                        .help("设置休息日加班时长与下班提醒")
                     }
                 }
             }
 
-            if info.isWorkday {
+            if hasSchedule {
                 if let end, end > now {
                     Text("距下班 \(remainingTimeText(to: end, from: now))")
                         .font(DS.font(15, .semibold))
@@ -1389,23 +1422,75 @@ private struct TodayCard: View {
                         .foregroundStyle(DS.textSecondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    if let endText = cal.offWorkTimeText(on: now) {
+                    if hasClockOut {
+                        Text("已下班打卡")
+                            .font(DS.font(11, .medium))
+                            .foregroundStyle(DS.success)
+                            .lineLimit(1)
+                    } else if let endText = cal.offWorkTimeText(on: now) {
                         Text("下班 \(endText)")
                             .font(DS.font(11.5).monospacedDigit())
                             .foregroundStyle(ot > 0 ? .purple : DS.textSecondary)
                             .lineLimit(1)
                     }
                 }
-            } else if ot > 0 {
-                Text("辛苦加班").font(DS.font(15, .semibold))
+            } else if let clockIn {
+                Text("已打卡 \(WorkCalendar.hmText(clockIn))")
+                    .font(DS.font(15, .semibold))
+                    .monospacedDigit()
+                Text("点上方「\(info.kind == .weekend ? "周末加班" : "记加班")」设时长与提醒")
+                    .font(DS.font(11))
+                    .foregroundStyle(DS.textTertiary)
+                    .lineLimit(1)
             } else {
-                Text("好好休息").font(DS.font(15, .semibold))
+                HStack(spacing: 6) {
+                    Text("好好休息").font(DS.font(15, .semibold))
+                    Spacer(minLength: 4)
+                    if cal.isDingTalkEnabled {
+                        Button {
+                            Task { await cal.syncAttendance(for: now) }
+                        } label: {
+                            if cal.isSyncingAttendance {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(DS.font(11))
+                                    .foregroundStyle(DS.textTertiary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(cal.isSyncingAttendance)
+                        .help("同步今日钉钉考勤打卡")
+                    }
+                }
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DS.card, in: .rect(cornerRadius: 10))
         .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(DS.border) }
-        .help(info.isWorkday ? cal.scheduleText(on: now) : (info.name ?? "今天休息"))
+        .help(hasSchedule || hasClockIn ? cal.scheduleText(on: now) : (info.name ?? "今天休息"))
+        .popover(isPresented: $showOvertimePopover, arrowEdge: .trailing) {
+            DSOvertimeEditorView(workCalendar: cal, date: now) {
+                showOvertimePopover = false
+            }
+        }
+    }
+
+    private func overtimeBadgeButton(_ title: String) -> some View {
+        Button {
+            showOvertimePopover = true
+        } label: {
+            Text(title)
+                .font(DS.font(11, .medium).monospacedDigit())
+                .foregroundStyle(.purple)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.purple.opacity(0.12), in: .capsule)
+                .overlay { Capsule().strokeBorder(Color.purple.opacity(0.35)) }
+                .lineLimit(1)
+        }
+        .buttonStyle(.plain)
+        .help("点击调整加班时长")
     }
 }

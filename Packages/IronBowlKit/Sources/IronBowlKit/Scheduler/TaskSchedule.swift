@@ -13,7 +13,7 @@ public nonisolated enum TaskScheduleKind: String, Codable, Sendable, Hashable, C
     public var displayName: String {
         switch self {
         case .workdays: "仅工作日"
-        case .beforeWorkEnd: "下班前（工作日）"
+        case .beforeWorkEnd: "下班前（含加班日）"
         case .daily: "每天"
         case .weekly: "每周指定日期"
         case .interval: "每隔固定分钟"
@@ -23,7 +23,7 @@ public nonisolated enum TaskScheduleKind: String, Codable, Sendable, Hashable, C
     public var detail: String {
         switch self {
         case .workdays: "跟随饭碗工作日历，自动跳过周末与法定节假日、包含调休补班。"
-        case .beforeWorkEnd: "按工作日历的当天实际下班时间（含弹性打卡与计划加班）提前指定分钟触发，自动跳过节假日。"
+        case .beforeWorkEnd: "按工作日历的当天实际下班时间（含弹性打卡、工作日加班与休息日加班）提前指定分钟触发，自动跳过未加班的节假日。"
         case .daily: "每天固定时间执行，不区分工作日与节假日。"
         case .weekly: "按选中的星期几在固定时间执行。"
         case .interval: "按固定分钟间隔循环执行。"
@@ -95,7 +95,7 @@ public nonisolated struct TaskSchedule: Codable, Sendable, Hashable {
         case .workdays:
             return "仅工作日 \(timeText)"
         case .beforeWorkEnd:
-            return minutesBeforeWorkEnd == 0 ? "工作日准点下班时" : "工作日下班前 \(minutesBeforeWorkEnd) 分钟"
+            return minutesBeforeWorkEnd == 0 ? "准点下班时（含加班日）" : "下班前 \(minutesBeforeWorkEnd) 分钟（含加班日）"
         case .daily:
             return "每天 \(timeText)"
         case .weekly:
@@ -177,7 +177,11 @@ public nonisolated struct TaskSchedule: Codable, Sendable, Hashable {
     ) -> Date? {
         nextRun(
             after: reference,
-            isWorkday: { workCalendar.isWorkday($0) },
+            isWorkday: { day in
+                kind == .beforeWorkEnd
+                    ? workCalendar.hasActiveWorkSchedule(on: day)
+                    : workCalendar.isWorkday(day)
+            },
             workEndOnDay: { workCalendar.effectiveWorkEnd(on: $0) },
             calendar: calendar
         )

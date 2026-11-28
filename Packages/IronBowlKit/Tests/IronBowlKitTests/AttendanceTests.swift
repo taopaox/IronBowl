@@ -410,3 +410,128 @@ private func fakeDws(auth: String, attendance: String = #"{"ok":true,"data":{"re
     let sameDayMorningAnomalies = cal.attendanceAnomalies(on: pastDay, now: time("2026-11-24", "11:00"))
     #expect(sameDayMorningAnomalies == [.late])
 }
+
+@MainActor @Test func offDayOvertimeUsesClockInOrDefaultStartAndOptionalLunch() throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "ironbowl-offday-ot-\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let db = try AppDatabase(url: url, migrations: [])
+    let settings = SettingsStore(database: db)
+    settings[WorkCalendar.weekdaysKey] = [2, 3, 4, 5, 6]
+    settings[WorkCalendar.startKey] = "09:00"
+    settings[WorkCalendar.endKey] = "18:00"
+    settings[WorkCalendar.lunchMinutesKey] = 60
+    settings[WorkCalendar.flexMinutesKey] = 30
+    let cal = WorkCalendar(database: db, settings: settings)
+
+    // 2026-11-28 是周六（非工作日）
+    let saturday = time("2026-11-28", "12:00")
+    #expect(!cal.isWorkday(saturday))
+    #expect(!cal.hasActiveWorkSchedule(on: saturday))
+    #expect(cal.effectiveWorkEnd(on: saturday) == nil)
+    #expect(cal.workProgress(on: saturday) == nil)
+    #expect(cal.scheduleText(on: saturday) == "今天休息")
+
+    // 周六无打卡 + 加班 4h：以默认上班时间 09:00 为起点，<= 4h 不计午休 -> 13:00
+    cal.setOvertimeHours(4, on: saturday)
+    #expect(cal.hasActiveWorkSchedule(on: saturday))
+    #expect(cal.isOffDayOvertime(on: saturday))
+    #expect(cal.workStart(on: saturday) == time("2026-11-28", "09:00"))
+    #expect(cal.effectiveWorkEnd(on: saturday) == time("2026-11-28", "13:00"))
+
+    // 周六有钉钉打卡 09:44 + 加班 4h -> 13:44
+    cal.setClockIn(time("2026-11-28", "09:44", second: 25), on: saturday)
+    #expect(cal.workStart(on: saturday) == time("2026-11-28", "09:44"))
+    #expect(cal.effectiveWorkEnd(on: saturday) == time("2026-11-28", "13:44"))
+    #expect(cal.scheduleText(on: saturday) == "打卡 09:44 · 13:44 下班（加班 4h）")
+    let halfProgress = cal.workProgress(on: time("2026-11-28", "11:44"))
+    #expect(halfProgress != nil && abs((halfProgress ?? 0) - 0.5) < 0.001)
+
+    // 周六打卡 09:44 + 加班 8h（开启午休 60 分钟）-> 18:44
+    cal.setOvertimeHours(8, on: saturday)
+    #expect(cal.offDayOvertimeLunchMinutes(on: saturday) == 60)
+    #expect(cal.effectiveWorkEnd(on: saturday) == time("2026-11-28", "18:44"))
+
+    // 关闭休息日计入午休 -> 17:44
+    cal.setOffDayOvertimeIncludeLunch(false)
+    #expect(cal.offDayOvertimeLunchMinutes(on: saturday) == 0)
+    #expect(cal.effectiveWorkEnd(on: saturday) == time("2026-11-28", "17:44"))
+
+    // 下午打卡 14:00 + 加班 5h -> 即使开启午休也不计午休 -> 19:00
+    cal.setOffDayOvertimeIncludeLunch(true)
+    cal.setClockIn(time("2026-11-28", "14:00"), on: saturday)
+    cal.setOvertimeHours(5, on: saturday)
+    #expect(cal.offDayOvertimeLunchMinutes(on: saturday) == 0)
+    #expect(cal.effectiveWorkEnd(on: saturday) == time("2026-11-28", "19:00"))
+
+    // 清除加班后保留打卡记录但不推算下班时间
+    cal.setOvertimeHours(0, on: saturday)
+    #expect(!cal.hasActiveWorkSchedule(on: saturday))
+    #expect(cal.effectiveWorkEnd(on: saturday) == nil)
+    #expect(cal.scheduleText(on: saturday) == "打卡 14:00（休息日，未设置加班时长）")
+}
+
+@MainActor @Test func syncAttendanceIfNeededWorksOnWeekendAndRespectsNotificationPolicy() async throws {
+    let satStr = "2026-11-28"
+    let onMs = Int64(time(satStr, "09:44").timeIntervalSince1970 * 1000)
+    let okDws = try fakeDws(
+        auth: #"{"authenticated":true,"user_id":"u1"}"#,
+        attendance: #"{"ok":true,"data":{"records":[{"workDate":\#(onMs),"checkType":"OnDuty","timeResult":"Normal","userCheckTime":\#(onMs)}]}}"#
+    )
+    let (cal, dbURL) = try makeCalendar(dws: okDws)
+    defer { try? FileManager.default.removeItem(at: okDws); try? FileManager.default.removeItem(at: dbURL) }
+
+    let settings = SettingsStore(database: try AppDatabase(url: dbURL, migrations: []))
+    settings[WorkCalendar.dingtalkEnabledKey] = true
+    let satCalendar = WorkCalendar(database: try AppDatabase(url: dbURL, migrations: []), settings: settings)
+
+    // 1. 周六未设置加班时，白天自动同步可读取到打卡
+    let satMorning = time(satStr, "10:15")
+    await satCalendar.syncAttendanceIfNeeded(now: satMorning)
+    #expect(satCalendar.clockIn(on: satMorning) == time(satStr, "09:44"))
+    _ = cal
+
+    // 2. 周六未设置加班遇到需用户处理的错误时，不弹 onAttendanceIssue 打扰；设置加班后则触发回调
+    let authFailDws = try fakeDws(auth: #"{"success":true,"authenticated":false}"#)
+    defer { try? FileManager.default.removeItem(at: authFailDws) }
+    let url2 = FileManager.default.temporaryDirectory.appending(path: "ironbowl-weekend-issue-\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: url2) }
+    let db2 = try AppDatabase(url: url2, migrations: [])
+    let settings2 = SettingsStore(database: db2)
+    settings2[WorkCalendar.dingtalkEnabledKey] = true
+    settings2[WorkCalendar.dingtalkPathKey] = authFailDws.path
+    let cal2 = WorkCalendar(database: db2, settings: settings2)
+    var issueCount = 0
+    cal2.onAttendanceIssue = { _ in issueCount += 1 }
+
+    await cal2.syncAttendanceIfNeeded(now: time(satStr, "10:15"))
+    #expect(cal2.attendanceIssue == .notLoggedIn)
+    #expect(issueCount == 0)
+
+    cal2.setOvertimeHours(4, on: satMorning)
+    await cal2.syncAttendanceIfNeeded(now: time(satStr, "12:00"))
+    #expect(issueCount == 1)
+}
+
+@Test func parsesUntypedAttendanceRecordsAndCustomOvertimeInput() throws {
+    let dayStr = "2026-11-28"
+    let t1 = Int64(time(dayStr, "09:40").timeIntervalSince1970 * 1000)
+    let t2 = Int64(time(dayStr, "18:20").timeIntervalSince1970 * 1000)
+    let json = """
+    {"ok":true,"data":{"records":[
+      {"workDate":\(t1),"checkType":"","timeResult":"Normal","userCheckTime":\(t1)},
+      {"workDate":\(t1),"timeResult":"Normal","userCheckTime":\(t2)}
+    ]}}
+    """
+    let parsed = try DingTalkAttendance.parseDayAttendance(json, defaultDay: dayStr)
+    #expect(parsed[dayStr]?.clockIn == time(dayStr, "09:40"))
+    #expect(parsed[dayStr]?.clockOut == time(dayStr, "18:20"))
+
+    #expect(DSOvertimeEditorView.parseCustomHours("6") == 6)
+    #expect(DSOvertimeEditorView.parseCustomHours("4.5") == 4.5)
+    #expect(DSOvertimeEditorView.parseCustomHours("3.5h") == 3.5)
+    #expect(DSOvertimeEditorView.parseCustomHours("5小时") == 5)
+    #expect(DSOvertimeEditorView.parseCustomHours("0") == 0)
+    #expect(DSOvertimeEditorView.parseCustomHours("15") == WorkCalendar.maxOvertimeHours)
+    #expect(DSOvertimeEditorView.parseCustomHours("-2") == nil)
+    #expect(DSOvertimeEditorView.parseCustomHours("abc") == nil)
+}

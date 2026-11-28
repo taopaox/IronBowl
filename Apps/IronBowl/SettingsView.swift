@@ -624,6 +624,15 @@ struct WorkTimeSettings: View {
             DSRow("弹性时间", description: "上班早到几分钟就早走几分钟，晚到几分钟就晚走几分钟，最多这么多。需要拿到当天的上班打卡时间才生效。") {
                 DSStepper(intValue: workTimeBinding(WorkCalendar.flexMinutesKey), in: 0...120, step: 5) { $0 == 0 ? "不弹性" : "\($0) 分钟" }
             }
+            DSRow("休息日加班计入午休", description: "周末或节假日加班超过 4 小时且上午开始时，自动计入 \(cal.lunchMinutes) 分钟午休来推算下班时间。") {
+                DSToggle(isOn: Binding(
+                    get: { cal.offDayOvertimeIncludeLunch },
+                    set: { enabled in
+                        cal.setOffDayOvertimeIncludeLunch(enabled)
+                        app.scheduler.recomputeNextRuns()
+                    }
+                ))
+            }
         }
 
         DingTalkAttendanceSettings(app: app)
@@ -650,7 +659,7 @@ struct DingTalkAttendanceSettings: View {
         let s = app.settings
         let cal = app.workCalendar
         let enabled = s[WorkCalendar.dingtalkEnabledKey]
-        DSSection("钉钉考勤", footer: "通过钉钉官方命令行工具 dws（npm install -g dingtalk-workspace-cli）只读查询本人打卡记录，需要先在终端运行 dws auth login 登录。开启后，上班时段内每 5 分钟检查一次，拿到当天打卡后不再查询。") {
+        DSSection("钉钉考勤", footer: "通过钉钉官方命令行工具 dws（npm install -g dingtalk-workspace-cli）只读查询本人打卡记录，需要先在终端运行 dws auth login 登录。开启后，工作日与休息日加班期间会自动同步上下班打卡，普通休息日也会在白天低频静默检测打卡。") {
             DSRow("自动同步上班打卡", description: "用当天第一次上班打卡时间折算下班时间，首页、侧栏、菜单栏倒计时与禅道日志的加班分界都会跟着变。") {
                 DSToggle(isOn: Binding(get: { enabled }, set: { on in
                     s[WorkCalendar.dingtalkEnabledKey] = on
@@ -697,7 +706,10 @@ struct DingTalkAttendanceSettings: View {
         let today = app.now
         if let error = cal.attendanceError { return "❌ \(error)。现在按 \(cal.scheduleText(on: today)) 计算。" }
         if cal.clockIn(on: today) != nil { return cal.scheduleText(on: today) }
-        if cal.attendanceLastSync != nil { return "钉钉上还没有今天的上班打卡，按 \(cal.scheduleText(on: today)) 计算。" }
+        if cal.attendanceLastSync != nil {
+            let prefix = cal.isWorkday(today) ? "钉钉上还没有今天的上班打卡" : "今天为休息日，钉钉上暂未查到打卡记录"
+            return "\(prefix)，按 \(cal.scheduleText(on: today)) 计算。"
+        }
         return "还没同步，按 \(cal.scheduleText(on: today)) 计算。"
     }
 }

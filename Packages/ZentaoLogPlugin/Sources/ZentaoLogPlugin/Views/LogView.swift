@@ -200,8 +200,9 @@ struct LogView: View {
                         Tag("今天", color: p.stampGreen)
                     }
                 }
-                let dayTag = dayInfo.isWorkday ? "工作日" : (dayInfo.name ?? "休息日")
-                let offText = dayInfo.isWorkday ? (model.context.workCalendar.offWorkTimeText(on: model.date).map { "\($0) 下班" } ?? "") : ""
+                let hasSchedule = model.context.workCalendar.hasActiveWorkSchedule(on: model.date)
+                let dayTag = dayInfo.isWorkday ? "工作日" : (model.plannedOvertimeHours > 0 ? "\(dayInfo.name ?? "休息日")加班" : (dayInfo.name ?? "休息日"))
+                let offText = hasSchedule ? (model.context.workCalendar.offWorkTimeText(on: model.date).map { "\($0) 下班" } ?? "") : ""
                 Text(offText.isEmpty ? dayTag : "\(dayTag) · \(offText)")
                     .font(DS.font(11.5))
                     .foregroundStyle(p.inkSecondary)
@@ -591,7 +592,11 @@ private struct JournalDayRingStrip: View {
 private struct JournalWorkHoursCard: View {
     @Bindable var model: LogModel
     let palette: JournalPalette
-    private let presets: [Double] = [1, 2, 3, 4]
+    @State private var showCustomOvertime = false
+
+    private var presets: [Double] {
+        model.context.workCalendar.isWorkday(model.date) ? [1, 2, 3, 4] : [2, 4, 6, 8]
+    }
 
     var body: some View {
         let dayInfo = model.context.workCalendar.dayInfo(model.date)
@@ -600,6 +605,8 @@ private struct JournalWorkHoursCard: View {
         let pendingOT = model.pendingDrafts.filter(\.isOvertime).reduce(0) { $0 + $1.hours }
         let pendingTotal = pendingNormal + pendingOT
         let target = model.targetHours
+        let currentOT = model.plannedOvertimeHours
+        let isCustomActive = currentOT > 0 && !presets.contains(where: { abs($0 - currentOT) < 0.01 })
 
         JournalPaperCard(palette: palette) {
             VStack(alignment: .leading, spacing: 9) {
@@ -635,7 +642,7 @@ private struct JournalWorkHoursCard: View {
                         .foregroundStyle(palette.inkSecondary)
 
                     ForEach(presets, id: \.self) { h in
-                        let active = abs(model.plannedOvertimeHours - h) < 0.01
+                        let active = abs(currentOT - h) < 0.01
                         Button("+\(hoursText(h))h") {
                             model.toggleOvertimeHours(h)
                         }
@@ -650,9 +657,27 @@ private struct JournalWorkHoursCard: View {
                         }
                     }
 
+                    Button(isCustomActive ? "\(hoursText(currentOT))h" : "自定义") {
+                        showCustomOvertime = true
+                    }
+                    .buttonStyle(.plain)
+                    .font(DS.font(11.5, isCustomActive ? .bold : .medium).monospacedDigit())
+                    .foregroundStyle(isCustomActive ? palette.stampPurple : palette.ink)
+                    .padding(.horizontal, 8)
+                    .frame(height: DS.s(24))
+                    .background(isCustomActive ? palette.stampPurple.opacity(0.14) : palette.paperAlt, in: .capsule)
+                    .overlay {
+                        Capsule().strokeBorder(isCustomActive ? palette.stampPurple : palette.borderStrong)
+                    }
+                    .popover(isPresented: $showCustomOvertime, arrowEdge: .bottom) {
+                        DSOvertimeEditorView(workCalendar: model.context.workCalendar, date: model.date) {
+                            showCustomOvertime = false
+                        }
+                    }
+
                     Spacer(minLength: 2)
 
-                    if model.plannedOvertimeHours > 0 {
+                    if currentOT > 0 {
                         Button("清除") {
                             model.plannedOvertimeHours = 0
                         }
@@ -662,8 +687,8 @@ private struct JournalWorkHoursCard: View {
                     }
                 }
 
-                if !dayInfo.isWorkday && model.plannedOvertimeHours <= 0 {
-                    Text("休息日默认目标 0h；如需填报加班，点上方 +1h~+4h 或右上角「记加班」。")
+                if !dayInfo.isWorkday && currentOT <= 0 {
+                    Text("休息日默认目标 0h；如需填报加班，点上方快捷时长、「自定义」或右上角「记加班」。")
                         .font(DS.font(11))
                         .foregroundStyle(palette.inkTertiary)
                 }

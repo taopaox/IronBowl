@@ -313,15 +313,19 @@ struct TaskEditorSheet: View {
     private var beforeWorkEndPreviewText: String {
         let now = Date()
         let previewSchedule = TaskSchedule(kind: .beforeWorkEnd, minutesBeforeWorkEnd: minutesBeforeWorkEnd)
-        var detail = "跟随工作日历的弹性打卡与加班安排，自动跳过周末和法定节假日。"
-        if !workCalendar.isWorkday(now), let next = previewSchedule.nextRun(after: now, workCalendar: workCalendar) {
-            return "今天非工作日，下次将在 \(CN.monthDay(next)) \(CN.time(next)) 触发。"
+        var detail = "跟随工作日历的弹性打卡与加班安排，自动跳过未加班的周末和法定节假日。"
+        if !workCalendar.hasActiveWorkSchedule(on: now), let next = previewSchedule.nextRun(after: now, workCalendar: workCalendar) {
+            return "今天为休息日（未设置加班），下次将在 \(CN.monthDay(next)) \(CN.time(next)) 触发。"
         }
         if let end = workCalendar.effectiveWorkEnd(on: now),
            let offText = workCalendar.offWorkTimeText(on: now) {
             let trigger = end.addingTimeInterval(-TimeInterval(minutesBeforeWorkEnd * 60))
             let triggerDayPrefix = Calendar.current.isDate(trigger, inSameDayAs: now) ? "" : "当日 "
-            detail = "今日参考下班 \(offText)，按当前设置将在 \(triggerDayPrefix)\(CN.time(trigger)) 触发。\(detail)"
+            if workCalendar.isOffDayOvertime(on: now) {
+                detail = "今日已设休息日加班（参考下班 \(offText)），按当前设置将在 \(triggerDayPrefix)\(CN.time(trigger)) 触发。"
+            } else {
+                detail = "今日参考下班 \(offText)，按当前设置将在 \(triggerDayPrefix)\(CN.time(trigger)) 触发。\(detail)"
+            }
         }
         return detail
     }

@@ -8,6 +8,7 @@ struct ZentaoDailyChatCard: View {
 
     @State private var confirmSubmit = false
     @State private var isOperating = false
+    @State private var showCustomOvertime = false
     @State private var localNotice: String?
     @State private var localError: String?
 
@@ -216,12 +217,18 @@ struct ZentaoDailyChatCard: View {
         .background(DS.well, in: .rect(cornerRadius: 8))
     }
 
+    private var overtimePresets: [Double] {
+        model.context.workCalendar.isWorkday(targetDate) ? [0, 1, 2, 3, 4] : [0, 2, 4, 6, 8]
+    }
+
     private var footerBar: some View {
-        HStack(spacing: 8) {
+        let presets = overtimePresets
+        let isCustomActive = plannedOvertime > 0 && !presets.contains(where: { abs($0 - plannedOvertime) < 0.05 })
+        return HStack(spacing: 8) {
             Text("加班：")
                 .font(DS.caption)
                 .foregroundStyle(DS.textSecondary)
-            ForEach([0.0, 1.0, 2.0, 3.0], id: \.self) { (hours: Double) in
+            ForEach(presets, id: \.self) { (hours: Double) in
                 let selected = abs(plannedOvertime - hours) < 0.05
                 Button {
                     model.setOvertimeHours(hours, for: targetDate)
@@ -234,6 +241,23 @@ struct ZentaoDailyChatCard: View {
                         .background(selected ? DS.selected : DS.well, in: .capsule)
                 }
                 .buttonStyle(.plain)
+            }
+
+            Button {
+                showCustomOvertime = true
+            } label: {
+                Text(isCustomActive ? "\(hoursText(plannedOvertime))h" : "自定义")
+                    .font(DS.font(11.5, isCustomActive ? .semibold : .regular).monospacedDigit())
+                    .foregroundStyle(isCustomActive ? Color.purple : DS.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(isCustomActive ? Color.purple.opacity(0.14) : DS.well, in: .capsule)
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $showCustomOvertime, arrowEdge: .bottom) {
+                DSOvertimeEditorView(workCalendar: model.context.workCalendar, date: targetDate) {
+                    showCustomOvertime = false
+                }
             }
 
             Spacer()

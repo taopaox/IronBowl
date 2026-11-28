@@ -115,6 +115,8 @@ public final class WorkCalendar {
     public static let lastFetchKey = SettingKey<Date?>("holiday.lastFetch", default: nil)
     /// 弹性时间（分钟）：上班早到/晚到几分钟，下班就提前/推后几分钟，最多这么多。
     public static let flexMinutesKey = SettingKey<Int>("work.flexMinutes", default: 30)
+    /// 休息日加班超过 4 小时且上午开始时，是否计入午休时长来推算下班时间。
+    public static let offDayOvertimeIncludeLunchKey = SettingKey<Bool>("work.offDayOvertimeIncludeLunch", default: true)
     /// 是否通过钉钉 CLI（dws）自动同步每天的上班打卡时间。
     public static let dingtalkEnabledKey = SettingKey<Bool>("attendance.dingtalk.enabled", default: false)
     /// dws 程序路径，留空自动查找。
@@ -190,13 +192,17 @@ public final class WorkCalendar {
         return date
     }
 
-    private nonisolated static func hmText(_ date: Date) -> String {
+    public nonisolated static func hmText(_ date: Date) -> String {
         let c = Calendar.current.dateComponents([.hour, .minute], from: date)
         let h = c.hour ?? 0
         let m = c.minute ?? 0
         let hh = h < 10 ? "0\(h)" : "\(h)"
         let mm = m < 10 ? "0\(m)" : "\(m)"
         return "\(hh):\(mm)"
+    }
+
+    private nonisolated static func floorToMinute(_ date: Date) -> Date {
+        Date(timeIntervalSinceReferenceDate: (date.timeIntervalSinceReferenceDate / 60).rounded(.down) * 60)
     }
 
     public init(database: AppDatabase, settings: SettingsStore) {
@@ -311,8 +317,48 @@ public final class WorkCalendar {
         time(settings[Self.endKey], on: date).map { $0.addingTimeInterval(flexOffset(on: date)) }
     }
 
-    public static let maxOvertimeHours: Double = 12
-    public static let overtimeStepHours: Double = 0.5
+    public nonisolated static let maxOvertimeHours: Double = 12
+    public nonisolated static let overtimeStepHours: Double = 0.5
+
+    /// 是否已开启钉钉自动打卡同步。
+    public var isDingTalkEnabled: Bool { settings[Self.dingtalkEnabledKey] }
+
+    /// 配置的午休分钟数（非负）。
+    public var lunchMinutes: Int { max(0, settings[Self.lunchMinutesKey]) }
+
+    /// 休息日加班超过 4 小时且上午开始时，是否计入午休时长。
+    public var offDayOvertimeIncludeLunch: Bool { settings[Self.offDayOvertimeIncludeLunchKey] }
+
+    /// 更新休息日加班是否计入午休，并通知跨进程及调度器重算。
+    public func setOffDayOvertimeIncludeLunch(_ enabled: Bool) {
+        guard settings[Self.offDayOvertimeIncludeLunchKey] != enabled else { return }
+        settings[Self.offDayOvertimeIncludeLunchKey] = enabled
+        onChange?()
+        notifyExternalChange()
+    }
+
+    /// 某天是否为「休息日加班」状态（非工作日且设置了加班时长）。
+    public func isOffDayOvertime(on date: Date = Date()) -> Bool {
+        !isWorkday(date) && overtimeHours(on: date) > 0
+    }
+
+    /// 某天是否有有效工作/加班安排（正常工作日，或设置了加班时长的休息日）。
+    public func hasActiveWorkSchedule(on date: Date = Date()) -> Bool {
+        isWorkday(date) || overtimeHours(on: date) > 0
+    }
+
+    /// 休息日加班时需计入的午休分钟数（仅在非工作日、加班超过 4 小时、开启计入午休且上午开始时生效）。
+    public func offDayOvertimeLunchMinutes(on date: Date = Date()) -> Int {
+        guard !isWorkday(date),
+              overtimeHours(on: date) > 4,
+              lunchMinutes > 0,
+              offDayOvertimeIncludeLunch,
+              let start = workStart(on: date),
+              Calendar.current.component(.hour, from: start) < 13 else {
+            return 0
+        }
+        return lunchMinutes
+    }
 
     /// 某天计划加班的小时数。
     public func overtimeHours(on date: Date = Date()) -> Double {
@@ -338,6 +384,18 @@ public final class WorkCalendar {
         }
         reload()
         notifyExternalChange()
+
+        if clamped > 0,
+           Calendar.current.isDateInToday(date),
+           settings[Self.dingtalkEnabledKey],
+           clockIn(on: date) == nil,
+           !isSyncingAttendance,
+           attendanceIssue?.needsUserAction != true {
+            attendanceLastAttempt = nil
+            Task { @MainActor [weak self] in
+                await self?.syncAttendance(for: date)
+            }
+        }
     }
 
     /// 切换某天的计划加班时长：若当前已等于目标值则清零，否则设为目标值。
@@ -354,11 +412,18 @@ public final class WorkCalendar {
         setOvertimeHours(overtimeHours(on: date) + delta, on: date)
     }
 
-    /// 某天的实际下班时刻（正常下班时刻 + 计划加班时长）。供界面展示、倒计时与进度条使用。
+    /// 某天的实际下班时刻。
+    /// - 工作日：正常下班时刻 + 计划加班时长；
+    /// - 休息日：未设加班返回 nil；设置加班后按「实际打卡（或默认上班时间）」+ 加班时长 + 可选跨午间午休计算。
     public func effectiveWorkEnd(on date: Date = Date()) -> Date? {
-        guard let baseEnd = workEnd(on: date) else { return nil }
         let ot = overtimeHours(on: date)
-        return ot > 0 ? baseEnd.addingTimeInterval(ot * 3600) : baseEnd
+        if isWorkday(date) {
+            guard let baseEnd = workEnd(on: date) else { return nil }
+            return ot > 0 ? baseEnd.addingTimeInterval(ot * 3600) : baseEnd
+        }
+        guard ot > 0, let start = workStart(on: date) else { return nil }
+        let lunchSeconds = Double(offDayOvertimeLunchMinutes(on: date)) * 60
+        return start.addingTimeInterval(ot * 3600 + lunchSeconds)
     }
 
     public nonisolated static func hoursText(_ hours: Double) -> String {
@@ -380,9 +445,17 @@ public final class WorkCalendar {
         return settings[Self.startKey]
     }
 
-    /// 某天按弹性规则折算后的上班时刻（下班倒计时进度条的起点）。
+    /// 某天的上班起点时刻（下班倒计时进度条与休息日加班下班计算的起点）。
+    /// - 工作日：按弹性规则折算；
+    /// - 非工作日：若有实际打卡则取打卡时间（向下取整到分钟），否则回退到配置的上班时间。
     public func workStart(on date: Date = Date()) -> Date? {
-        time(settings[Self.startKey], on: date).map { $0.addingTimeInterval(flexOffset(on: date)) }
+        if isWorkday(date) {
+            return time(settings[Self.startKey], on: date).map { $0.addingTimeInterval(flexOffset(on: date)) }
+        }
+        if let clockIn = clockIn(on: date) {
+            return Self.floorToMinute(clockIn)
+        }
+        return time(settings[Self.startKey], on: date)
     }
 
     /// 某天当前时刻在上班到实际下班之间的进度（0...1）；无有效下班时刻时返回 nil。
@@ -409,18 +482,24 @@ public final class WorkCalendar {
         return min(flex, max(-flex, minute - plannedStart.timeIntervalSinceReferenceDate))
     }
 
-    /// 某天的上下班说明，比如「打卡 08:29 · 17:29 下班」、「打卡 08:55–18:06（已下班打卡）」、「打卡 08:29 · 19:29 下班（加班 2h）」或「08:30–17:30」。
+    /// 某天的上下班说明，比如「打卡 08:29 · 17:29 下班」、「打卡 08:55–18:06（已下班打卡）」、「打卡 08:29 · 19:29 下班（加班 2h）」、「打卡 09:44（休息日，未设置加班时长）」或「08:30–17:30」。
     public func scheduleText(on date: Date = Date()) -> String {
         let ot = overtimeHours(on: date)
         let otSuffix = ot > 0 ? "（加班 \(Self.hoursText(ot))h）" : ""
         if let ci = self.clockIn(on: date), let co = self.clockOut(on: date) {
             return "打卡 \(Self.hmText(ci))–\(Self.hmText(co))（已下班打卡）"
         }
-        if let clockIn = self.clockIn(on: date), let endText = offWorkTimeText(on: date) {
-            return "打卡 \(Self.hmText(clockIn)) · \(endText) 下班\(otSuffix)"
+        if let clockIn = self.clockIn(on: date) {
+            if let endText = offWorkTimeText(on: date) {
+                return "打卡 \(Self.hmText(clockIn)) · \(endText) 下班\(otSuffix)"
+            }
+            return "打卡 \(Self.hmText(clockIn))（休息日，未设置加班时长）"
         }
         if ot > 0, let endText = offWorkTimeText(on: date) {
             return "\(settings[Self.startKey])–\(endText)\(otSuffix)"
+        }
+        if !isWorkday(date) {
+            return dayInfo(date).name ?? "今天休息"
         }
         return "\(settings[Self.startKey])–\(settings[Self.endKey])"
     }
@@ -685,26 +764,63 @@ public final class WorkCalendar {
         return found
     }
 
-    /// 定时调用：开启了钉钉同步、今天上班、且需要拉取上班卡或下班卡时执行同步。
-    /// 重试间隔：一般失败 5 分钟；没安装 / 没登录 / 没权限这类要用户处理的问题 30 分钟，并且同一天同类问题只回调一次 `onAttendanceIssue`。
+    /// 定时调用：开启了钉钉同步后，按工作日 / 休息日加班 / 休息日静态检测三种策略同步当日上下班打卡。
+    /// - 工作日：按固定区间查上下班卡；重试间隔 5 分钟（需用户处理的问题 30 分钟且每天同类仅提醒一次）。
+    /// - 休息日已设加班：全天查上班卡，下班前 10 分钟至下班后 4 小时查下班卡；重试与异常提醒同工作日。
+    /// - 休息日未设加班：白天低频（15 分钟 / 异常 1 小时）静默检测打卡，不主动弹错打扰用户休息。
     public func syncAttendanceIfNeeded(now: Date = Date()) async {
-        guard settings[Self.dingtalkEnabledKey], isWorkday(now),
-              let start = time(settings[Self.startKey], on: now),
-              let end = time(settings[Self.endKey], on: now) else { return }
-        let flex = TimeInterval(max(0, settings[Self.flexMinutesKey]) * 60)
-        let upperEnd = effectiveWorkEnd(on: now) ?? end
-        let needsClockIn = clockIn(on: now) == nil
-            && now >= start.addingTimeInterval(-flex)
-            && now <= upperEnd.addingTimeInterval(flex)
-        let needsClockOut = clockOut(on: now) == nil
-            && now >= upperEnd.addingTimeInterval(-10 * 60)
-            && now <= upperEnd.addingTimeInterval(4 * 3600)
-        guard needsClockIn || needsClockOut else { return }
+        guard settings[Self.dingtalkEnabledKey] else { return }
 
-        let interval: TimeInterval = attendanceIssue?.needsUserAction == true ? 1800 : 300
-        if let last = attendanceLastAttempt, now.timeIntervalSince(last) < interval { return }
+        let workday = isWorkday(now)
+        let hasOffDayOT = !workday && overtimeHours(on: now) > 0
+        let needsClockIn: Bool
+        let needsClockOut: Bool
+        let retryInterval: TimeInterval
+        let shouldNotifyIssue: Bool
+
+        if workday {
+            guard let start = time(settings[Self.startKey], on: now),
+                  let end = time(settings[Self.endKey], on: now) else { return }
+            let flex = TimeInterval(max(0, settings[Self.flexMinutesKey]) * 60)
+            let upperEnd = effectiveWorkEnd(on: now) ?? end
+            needsClockIn = clockIn(on: now) == nil
+                && now >= start.addingTimeInterval(-flex)
+                && now <= upperEnd.addingTimeInterval(flex)
+            needsClockOut = clockOut(on: now) == nil
+                && now >= upperEnd.addingTimeInterval(-10 * 60)
+                && now <= upperEnd.addingTimeInterval(4 * 3600)
+            retryInterval = attendanceIssue?.needsUserAction == true ? 1800 : 300
+            shouldNotifyIssue = true
+        } else if hasOffDayOT {
+            needsClockIn = clockIn(on: now) == nil
+            if let upperEnd = effectiveWorkEnd(on: now) {
+                needsClockOut = clockOut(on: now) == nil
+                    && now >= upperEnd.addingTimeInterval(-10 * 60)
+                    && now <= upperEnd.addingTimeInterval(4 * 3600)
+            } else {
+                needsClockOut = false
+            }
+            retryInterval = attendanceIssue?.needsUserAction == true ? 1800 : 300
+            shouldNotifyIssue = true
+        } else {
+            let hour = Calendar.current.component(.hour, from: now)
+            needsClockIn = clockIn(on: now) == nil && (6...22).contains(hour)
+            if let ci = clockIn(on: now) {
+                needsClockOut = clockOut(on: now) == nil
+                    && now >= ci.addingTimeInterval(30 * 60)
+                    && (6...23).contains(hour)
+            } else {
+                needsClockOut = false
+            }
+            retryInterval = attendanceIssue?.needsUserAction == true ? 3600 : 900
+            shouldNotifyIssue = false
+        }
+
+        guard needsClockIn || needsClockOut else { return }
+        if let last = attendanceLastAttempt, now.timeIntervalSince(last) < retryInterval { return }
+
         await syncAttendance(for: now)
-        if let issue = attendanceIssue, issue.needsUserAction {
+        if shouldNotifyIssue, let issue = attendanceIssue, issue.needsUserAction {
             let key = "\(Self.dayString(now))|\(issue.kind)"
             if notifiedAttendanceIssue != key {
                 notifiedAttendanceIssue = key

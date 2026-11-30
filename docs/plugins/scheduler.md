@@ -13,7 +13,7 @@
 ## 主要功能
 
 1. **内置默认任务「打卡提醒」**：
-   - 首次启动通过 `seedDefaultTaskIfNeeded`（`seedID = "builtin.core.clockOutReminder"`）自动写入并启用「打卡提醒」任务，绑定 `core.clockOutReminder` 动作，采用 `.beforeWorkEnd`（工作日下班前 5 分钟）周期与 `.cornerCard`（常驻不消失）提醒方式；若用户手动删除不会自动重建。
+   - 首次启动通过 `seedDefaultTaskIfNeeded`（`seedID = "builtin.core.clockOutReminder"`）自动写入并启用「打卡提醒」任务，绑定 `core.clockOutReminder` 动作，采用 `.beforeWorkEnd`（工作日下班前 5 分钟）周期与 `.cornerCard`（常驻不消失）提醒方式；支持在卡片上直接点击「我要加班」设置今日加班，或在应用内设置加班后自动关闭旧提醒并顺延至新下班时间前重新提醒；若用户手动删除不会自动重建。
 2. **任务列表管理**：
    - 展示已启用任务数、下一次计划执行时间与今日执行统计（成功/跳过/失败）。
    - 每条任务支持「立即运行」手动试跑、编辑配置、删除（带确认）及独立启停开关；开启常驻不消失的打卡提醒任务会显示「常驻不消失」标签。

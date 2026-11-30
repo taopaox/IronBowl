@@ -32,7 +32,9 @@
 `TaskScheduler` 自带三个通用核心动作：
 
 - **`core.reminder`（定时桌面提醒）**：到点按任务通知样式弹出自定义标题与内容的桌面提醒。
-- **`core.clockOutReminder`（下班打卡提醒）**：到点弹出常驻桌面的下班打卡提醒卡片（`isPersistent = true`），若未填写自定义内容则自动拼接今日实际下班时间与剩余分钟；勾选「常驻不消失」（`keepVisible`）时，即使任务配置为系统通知也会通过 `resolveClockOutStyle` 自动转为 `.cornerCard` 浮动卡片；提供「已打卡」确认按钮与「N 分钟后再提醒」稍后重试定时器（`snoozeTimers`，关闭任务或退出调度器时自动清理）。若开启了钉钉考勤同步并在下班后检测到今日 `OffDuty` 打卡，主工作台自动调用 `dismissActiveClockOutReminders()` 消除提醒弹窗与延后定时器。
+- **`core.clockOutReminder`（下班打卡提醒）**：到点弹出常驻桌面的下班打卡提醒卡片（`isPersistent = true`），若未填写自定义内容则自动拼接今日实际下班时间与剩余分钟（支持工作日加班、休息日加班与跨零点加班会话）；勾选「常驻不消失」（`keepVisible`）时，即使任务配置为系统通知也会通过 `resolveClockOutStyle` 自动转为 `.cornerCard` 浮动卡片；提供「已打卡」主按钮、「我要加班」（唤起主窗口 `DSOvertimeEditorView` 加班设置面板）与「N 分钟后」稍后重试定时器（`snoozeTimers`，关闭任务或退出调度器时自动清理）。
+  - **加班与工作日历联动**：通过 `recomputeNextRuns(now:)` 重算下次触发时间时，会同步对账当前展示中或延后中的 `.beforeWorkEnd` 下班打卡提醒——当用户设置加班、推迟下班时间或取消当日休息日加班导致提醒不再到期时，自动关闭旧弹窗、取消 `snoozeTimers` 并将该提醒历史标为已处理（如「已设加班，顺延至 20:00」）；若新下班时间仍在当前提醒窗口内，则通过 `ReminderCenter.updateVisible(_:style:)` 原地刷新卡片文案而不重复写入历史。
+  - **考勤打卡联动**：若开启了钉钉考勤同步并在下班后检测到今日 `OffDuty` 打卡，主工作台自动调用 `dismissActiveClockOutReminders()` 消除提醒弹窗与延后定时器，并将历史标为「已检测到下班打卡」。
 - **`core.shell`（执行终端命令）**：通过 `/bin/zsh -lc` 在登录 shell 环境下执行本地命令或脚本，支持自定义工作目录与超时时间，并记录退出码与输出摘要。
 
 ## 执行通知策略（`TaskNotifyPolicy`）

@@ -380,7 +380,7 @@ final class CommandPaletteController {
                 systemImage: "slider.horizontal.3",
                 badge: "工作时间"
             ) { [weak app] in
-                app?.showOvertimeEditorSheet = true
+                app?.openOvertimeEditor()
             },
             PaletteCommand(
                 id: "op.overtime.clear",

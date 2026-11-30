@@ -186,7 +186,8 @@ final class AppModel {
             workCalendar: workCalendar,
             reminders: reminders,
             openPlugin: { id in AppModel.shared?.open(plugin: id) },
-            openSettings: { page in AppModel.shared?.openSettings(page: page) }
+            openSettings: { page in AppModel.shared?.openSettings(page: page) },
+            openOvertimeEditor: { AppModel.shared?.openOvertimeEditor() }
         )
         self.scheduler = scheduler
         systemMonitor = SystemMonitor { [weak webSessions] in
@@ -312,6 +313,16 @@ final class AppModel {
 
     func showMainWindow() {
         openMainWindow?()
+    }
+
+    /// 前置主窗口并弹出今日加班时长设置弹窗（供下班提醒「我要加班」与命令面板复用）。
+    func openOvertimeEditor() {
+        showMainWindow()
+        if !showOvertimeEditorSheet {
+            DispatchQueue.main.async { [weak self] in
+                self?.showOvertimeEditorSheet = true
+            }
+        }
     }
 
     func toggleMainWindow(targetPluginID: String? = nil) {

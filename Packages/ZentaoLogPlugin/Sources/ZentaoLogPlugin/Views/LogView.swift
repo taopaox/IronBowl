@@ -46,28 +46,35 @@ struct LogView: View {
     var body: some View {
         Group {
             if model.isConfigured {
-                JournalSpreadShell(
-                    chapter: .daily,
-                    settings: model.settings,
-                    statusState: dailyStatusState,
-                    statusBadgeText: dailyStatusBadgeText,
-                    showHistoryTab: false,
-                    onSelectChapter: { chapter in
-                        switch chapter {
-                        case .daily:
-                            break
-                        case .weekly:
-                            model.context.openPlugin("report")
-                        case .monthly:
-                            model.context.openPlugin("report.monthly")
-                        }
+                switch model.viewMode {
+                case .daily:
+                    JournalSpreadShell(
+                        chapter: .daily,
+                        settings: model.settings,
+                        statusState: dailyStatusState,
+                        statusBadgeText: dailyStatusBadgeText,
+                        showHistoryTab: false,
+                        onSelectChapter: handleChapterSelect
+                    ) {
+                        headerActions
+                    } leftPage: {
+                        leftJournalPage
+                    } rightPage: {
+                        rightJournalPage
                     }
-                ) {
-                    headerActions
-                } leftPage: {
-                    leftJournalPage
-                } rightPage: {
-                    rightJournalPage
+                case .calendar:
+                    JournalSheetShell(
+                        chapter: .daily,
+                        settings: model.settings,
+                        statusState: dailyStatusState,
+                        statusBadgeText: dailyStatusBadgeText,
+                        showHistoryTab: false,
+                        onSelectChapter: handleChapterSelect
+                    ) {
+                        headerActions
+                    } content: {
+                        EffortCalendarView(model: model)
+                    }
                 }
             } else {
                 notConfigured
@@ -100,7 +107,22 @@ struct LogView: View {
         }
     }
 
+    private func handleChapterSelect(_ chapter: JournalChapter) {
+        switch chapter {
+        case .daily:
+            break
+        case .weekly:
+            model.context.openPlugin("report")
+        case .monthly:
+            model.context.openPlugin("report.monthly")
+        }
+    }
+
     private func refreshIfNeeded() async {
+        if model.viewMode == .calendar {
+            await model.loadMonthRecorded(for: model.calendarMonth)
+            return
+        }
         guard model.settings[LogKeys.scanMode] != .manualOnly || model.lastScan == nil else { return }
         if let lastScan = model.lastScan, Date().timeIntervalSince(lastScan) < 45 {
             return
@@ -144,32 +166,80 @@ struct LogView: View {
     @ViewBuilder
     private var headerActions: some View {
         let p = palette
+
+        HStack(spacing: 2) {
+            ForEach(LogViewMode.allCases, id: \.self) { mode in
+                let selected = model.viewMode == mode
+                Button {
+                    if mode == .calendar {
+                        Task { await model.openCalendarForCurrentDate() }
+                    } else {
+                        model.viewMode = .daily
+                    }
+                } label: {
+                    Label(mode.title, systemImage: mode == .daily ? "book.pages" : "calendar")
+                        .font(DS.font(11.5, selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? p.ink : p.inkSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(selected ? p.paperCard : .clear, in: .capsule)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(p.paperAlt.opacity(0.95), in: .capsule)
+        .overlay { Capsule().strokeBorder(p.borderStrong) }
+        .help("切换手账视图与整月日报日历")
+
         Button {
-            Task { await model.refresh() }
+            Task {
+                if model.viewMode == .calendar {
+                    await model.loadMonthRecorded(for: model.calendarMonth, force: true)
+                } else {
+                    await model.refresh()
+                }
+            }
         } label: {
-            if model.isScanning || model.isLoadingTasks {
+            if model.isScanning || model.isLoadingTasks || model.isLoadingMonth {
                 ProgressView().controlSize(.small)
             } else {
                 Image(systemName: "arrow.clockwise")
             }
         }
         .buttonStyle(.journalSecondary(p))
-        .help("重新扫描提交、拉取禅道任务")
+        .help(model.viewMode == .calendar ? "刷新本月禅道工时记录" : "重新扫描提交、拉取禅道任务")
 
-        DSPicker(
-            selection: $model.providerKind,
-            options: AIProviderKind.allCases.map {
-                DSPickerOption($0, title: $0.displayName, subtitle: $0.detail)
+        if model.viewMode == .daily {
+            DSPicker(
+                selection: $model.providerKind,
+                options: AIProviderKind.allCases.map {
+                    DSPickerOption($0, title: $0.displayName, subtitle: $0.detail)
+                }
+            )
+            .help("选择生成草稿的 AI")
+
+            Button("我的禅道 (\(model.openTasks.count + model.openBugs.count))") { model.showAssignedSheet = true }
+                .buttonStyle(.journalSecondary(p))
+                .help("查看指派给我的未关任务和 Bug，支持一键转草稿/转待办/复制 Commit")
+
+            Button("记加班") { showOvertime = true }
+                .buttonStyle(.journalSecondary(p))
+        } else {
+            if let calendarURL = model.zentaoEffortCalendarWebURL() {
+                Button {
+                    NSWorkspace.shared.open(calendarURL)
+                } label: {
+                    Label("禅道原页", systemImage: "safari")
+                }
+                .buttonStyle(.journalSecondary(p))
+                .help("在浏览器中打开禅道日志日历（effort-calendar.html）")
             }
-        )
-        .help("选择生成草稿的 AI")
 
-        Button("我的禅道 (\(model.openTasks.count + model.openBugs.count))") { model.showAssignedSheet = true }
-            .buttonStyle(.journalSecondary(p))
-            .help("查看指派给我的未关任务和 Bug，支持一键转草稿/转待办/复制 Commit")
-
-        Button("记加班") { showOvertime = true }
-            .buttonStyle(.journalSecondary(p))
+            Button("我的禅道 (\(model.openTasks.count + model.openBugs.count))") { model.showAssignedSheet = true }
+                .buttonStyle(.journalSecondary(p))
+                .help("查看指派给我的未关任务和 Bug，支持一键转草稿/转待办/复制 Commit")
+        }
     }
 
     // MARK: - 左页：撕历、7 天圆环、工时与 Git 小票
@@ -224,7 +294,25 @@ struct LogView: View {
             Rectangle().fill(p.borderStrong).frame(height: 1)
         }
 
-        // 2. 7 天圆环打卡条
+        // 2. 7 天圆环打卡条 + 整月日历入口
+        HStack(spacing: 6) {
+            Text("最近 7 天")
+                .font(DS.font(11.5, .bold))
+                .foregroundStyle(p.inkSecondary)
+            Spacer()
+            Button {
+                Task { await model.openCalendarForCurrentDate() }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "calendar")
+                    Text("整月日历 →")
+                }
+                .font(DS.font(11.5, .semibold))
+                .foregroundStyle(p.stampRed)
+            }
+            .buttonStyle(.plain)
+            .help("查看整月每日禅道日报日历")
+        }
         JournalDayRingStrip(model: model, palette: p)
 
         // 3. 工时刻度与加班卡

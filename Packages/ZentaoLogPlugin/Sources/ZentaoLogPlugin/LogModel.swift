@@ -8,6 +8,18 @@ public nonisolated enum AutoLogDraftStrategy: String, Codable, Sendable, CaseIte
     case skip
 }
 
+enum LogViewMode: String, CaseIterable, Hashable {
+    case daily
+    case calendar
+
+    var title: String {
+        switch self {
+        case .daily: "手账"
+        case .calendar: "月历"
+        }
+    }
+}
+
 public nonisolated struct AutoSubmitLogOptions: Sendable {
     public var draftStrategy: AutoLogDraftStrategy
     public var allowFallbackOnAIFailure: Bool
@@ -49,25 +61,33 @@ final class LogModel {
     var providerKind: AIProviderKind
 
     // 状态
+    var viewMode: LogViewMode = .daily
+    var calendarMonth: Date = EffortCalendarLayout.monthStart(for: Date())
+    var selectedCalendarDate: Date = Calendar.current.startOfDay(for: Date())
     var isScanning = false
     var isLoadingTasks = false
     var isLoadingRecorded = false
+    var isLoadingMonth = false
     var isGenerating = false
     var isSubmitting = false
     var hasSyncedRemoteRecorded = false
     var message: String?
     var errorMessage: String?
+    var monthErrorMessage: String?
     var lastScan: Date?
     var showAssignedSheet = false
     /// 今天已经提交过（本地记录或禅道已记录）。
     var todaySubmitted = false
     var todayCommitCount: Int?
-    /// 最近 7 天每天的已写日志（key = yyyy-MM-dd）。
+    /// 最近 7 天及按月加载的已写日志（key = yyyy-MM-dd）。
     private(set) var recordedByDate: [String: [DraftEntry]] = [:]
+    /// 已从禅道远端同步过的月份 key（yyyy-MM）。
+    private(set) var syncedMonthKeys: Set<String> = []
     /// 按日期缓存与落盘的未提交草稿（key = yyyy-MM-dd）。
     private(set) var pendingByDate: [String: [DraftEntry]] = [:]
     @ObservationIgnored private var isSwitchingDate = false
     @ObservationIgnored private var extraTasks: [Int: ZentaoTask] = [:]
+    @ObservationIgnored private var monthLoadGeneration = 0
 
     @ObservationIgnored private var client: ZentaoClient?
     @ObservationIgnored private var clientKey = ""
@@ -383,6 +403,19 @@ final class LogModel {
         let sameDay = Calendar.current.isDate(normalized, inSameDayAs: date)
         syncCurrentPendingFromDrafts()
         date = normalized
+        let ds = WorkCalendar.dayString(normalized)
+        if recordedByDate[ds] == nil {
+            let local = store.submissions(on: ds)
+            if !local.isEmpty {
+                recordedByDate[ds] = DraftGenerator.mergeRecorded(remote: [], local: local)
+            }
+        }
+        if pendingByDate[ds] == nil {
+            let localPending = store.pendingDrafts(from: ds, to: ds)[ds]
+            if let localPending, !localPending.isEmpty {
+                pendingByDate[ds] = localPending
+            }
+        }
         loadDraftsForCurrentDate()
         if !sameDay {
             message = nil
@@ -399,9 +432,13 @@ final class LogModel {
     func reloadLocalRecorded() {
         guard let minDate = recentDays.last.map(WorkCalendar.dayString) else { return }
         let grouped = Dictionary(grouping: store.submissions(since: minDate), by: \.date)
-        var map: [String: [DraftEntry]] = [:]
-        for (ds, list) in grouped {
-            map[ds] = DraftGenerator.mergeRecorded(remote: [], local: list)
+        var map = recordedByDate
+        for ds in recentDays.map(WorkCalendar.dayString) {
+            if let list = grouped[ds], !list.isEmpty {
+                map[ds] = DraftGenerator.mergeRecorded(remote: [], local: list)
+            } else {
+                map.removeValue(forKey: ds)
+            }
         }
         recordedByDate = map
     }
@@ -409,7 +446,10 @@ final class LogModel {
     private func reloadLocalPending() {
         let today = Calendar.current.startOfDay(for: Date())
         guard let minDay = Calendar.current.date(byAdding: .day, value: -30, to: today) else { return }
-        pendingByDate = store.pendingDrafts(since: WorkCalendar.dayString(minDay))
+        let recentPending = store.pendingDrafts(since: WorkCalendar.dayString(minDay))
+        for (ds, list) in recentPending {
+            pendingByDate[ds] = list
+        }
     }
 
     @discardableResult
@@ -434,7 +474,7 @@ final class LogModel {
         drafts = recordedEntries(on: date) + (pendingByDate[dateString] ?? [])
     }
 
-    /// 一次性同步最近 7 天在禅道和本地的已写日志。
+    /// 一次性同步最近 7 天在禅道和本地的已写日志（保留其他历史月份缓存）。
     func loadRecentRecorded() async {
         guard isConfigured, !isLoadingRecorded else { return }
         isLoadingRecorded = true
@@ -462,18 +502,182 @@ final class LogModel {
 
         do {
             let remoteByDate = try await zentao().myEstimates(since: minDate, taskIDs: Array(candidateIDs))
-            var merged: [String: [DraftEntry]] = [:]
+            var nextMap = recordedByDate
             for ds in dateStrings {
                 let entries = DraftGenerator.mergeRecorded(remote: remoteByDate[ds] ?? [], local: localByDate[ds] ?? [])
-                if !entries.isEmpty { merged[ds] = entries }
+                if entries.isEmpty {
+                    nextMap.removeValue(forKey: ds)
+                } else {
+                    nextMap[ds] = entries
+                }
             }
-            recordedByDate = merged
+            recordedByDate = nextMap
             hasSyncedRemoteRecorded = true
             syncRecordedIntoDrafts()
             refreshTodaySubmitted()
         } catch {
             if errorMessage == nil { errorMessage = error.localizedDescription }
         }
+    }
+
+    // MARK: 月历视图
+
+    /// 立即从本地数据库补充目标月份网格区间内的已提交记录与草稿（不覆盖已有远端缓存）。
+    func loadLocalMonth(for monthDate: Date) {
+        let cells = EffortCalendarLayout.gridCells(for: monthDate)
+        guard let startDS = cells.first?.dateString, let endDS = cells.last?.dateString else { return }
+
+        let localSubs = store.submissions(from: startDS, to: endDS)
+        let grouped = Dictionary(grouping: localSubs, by: \.date)
+        var nextRecorded = recordedByDate
+        var recordedChanged = false
+        for (ds, list) in grouped where nextRecorded[ds] == nil {
+            let merged = DraftGenerator.mergeRecorded(remote: [], local: list)
+            if !merged.isEmpty {
+                nextRecorded[ds] = merged
+                recordedChanged = true
+            }
+        }
+        if recordedChanged {
+            recordedByDate = nextRecorded
+        }
+
+        let monthPending = store.pendingDrafts(from: startDS, to: endDS)
+        var nextPending = pendingByDate
+        var pendingChanged = false
+        for cell in cells {
+            let ds = cell.dateString
+            if let list = monthPending[ds], !list.isEmpty {
+                if nextPending[ds] != list {
+                    nextPending[ds] = list
+                    pendingChanged = true
+                }
+            } else if nextPending[ds] != nil {
+                nextPending.removeValue(forKey: ds)
+                pendingChanged = true
+            }
+        }
+        if pendingChanged {
+            pendingByDate = nextPending
+        }
+    }
+
+    /// 拉取并合并整月禅道日报记录（含网格首尾跨月日期）。
+    func loadMonthRecorded(for monthDate: Date, force: Bool = false) async {
+        let month = EffortCalendarLayout.monthStart(for: monthDate)
+        let monthKey = EffortCalendarLayout.monthKey(for: month)
+        loadLocalMonth(for: month)
+
+        guard isConfigured else {
+            monthErrorMessage = nil
+            return
+        }
+        if !force && syncedMonthKeys.contains(monthKey) {
+            return
+        }
+
+        monthLoadGeneration += 1
+        let token = monthLoadGeneration
+        isLoadingMonth = true
+        monthErrorMessage = nil
+        defer {
+            if token == monthLoadGeneration {
+                isLoadingMonth = false
+            }
+        }
+
+        let cells = EffortCalendarLayout.gridCells(for: month)
+        guard let startDS = cells.first?.dateString, let endDS = cells.last?.dateString else { return }
+
+        if tasks.isEmpty {
+            await loadTasks()
+        }
+        if extraTasks.isEmpty {
+            let finished = (try? await zentao().finishedTasks()) ?? []
+            var extra: [Int: ZentaoTask] = [:]
+            for t in finished { extra[t.id] = t }
+            extraTasks = extra
+        }
+
+        let localAll = store.submissions(from: startDS, to: endDS)
+        let localByDate = Dictionary(grouping: localAll, by: \.date)
+        let candidateIDs = candidateEstimateTaskIDs(extraLocal: localAll)
+
+        do {
+            let remoteByDate = try await zentao().myEstimates(since: startDS, taskIDs: candidateIDs, maxPages: 20)
+            guard token == monthLoadGeneration else { return }
+
+            var nextMap = recordedByDate
+            for cell in cells {
+                let ds = cell.dateString
+                let entries = DraftGenerator.mergeRecorded(remote: remoteByDate[ds] ?? [], local: localByDate[ds] ?? [])
+                if entries.isEmpty {
+                    nextMap.removeValue(forKey: ds)
+                } else {
+                    nextMap[ds] = entries
+                }
+            }
+            recordedByDate = nextMap
+            syncedMonthKeys.insert(monthKey)
+
+            if dateString >= startDS && dateString <= endDS {
+                syncRecordedIntoDrafts()
+            }
+            refreshTodaySubmitted()
+        } catch {
+            guard token == monthLoadGeneration else { return }
+            monthErrorMessage = error.localizedDescription
+        }
+    }
+
+    func shiftCalendarMonth(by delta: Int) async {
+        let next = EffortCalendarLayout.shiftMonth(calendarMonth, by: delta)
+        calendarMonth = next
+        let cal = EffortCalendarLayout.gregorianMondayCalendar
+        let today = cal.startOfDay(for: Date())
+        if EffortCalendarLayout.monthKey(for: next) == EffortCalendarLayout.monthKey(for: today) {
+            selectedCalendarDate = today
+        } else {
+            selectedCalendarDate = next
+        }
+        await loadMonthRecorded(for: next)
+    }
+
+    func goCalendarToday() async {
+        let cal = EffortCalendarLayout.gregorianMondayCalendar
+        let today = cal.startOfDay(for: Date())
+        calendarMonth = EffortCalendarLayout.monthStart(for: today)
+        selectedCalendarDate = today
+        await loadMonthRecorded(for: calendarMonth)
+    }
+
+    func openCalendarForCurrentDate() async {
+        let cal = EffortCalendarLayout.gregorianMondayCalendar
+        let target = cal.startOfDay(for: date)
+        calendarMonth = EffortCalendarLayout.monthStart(for: target)
+        selectedCalendarDate = target
+        viewMode = .calendar
+        await loadMonthRecorded(for: calendarMonth)
+    }
+
+    func jumpToDaily(date targetDate: Date) async {
+        viewMode = .daily
+        await select(date: targetDate)
+    }
+
+    func zentaoEffortCalendarWebURL() -> URL? {
+        var base = settings[LogKeys.baseURL].trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+        guard !base.isEmpty else { return nil }
+        return URL(string: "\(base)/effort-calendar.html")
+    }
+
+    func entryTitle(_ entry: DraftEntry) -> String {
+        if let t = task(entry.taskID) { return "#\(t.id) \(t.name)" }
+        if let id = entry.taskID, let title = entry.taskTitle, !title.isEmpty { return "#\(id) \(title)" }
+        if let title = entry.taskTitle, !title.isEmpty { return title }
+        if let id = entry.taskID { return "#\(id)" }
+        return "禅道日志"
     }
 
     private func syncRecordedIntoDrafts() {

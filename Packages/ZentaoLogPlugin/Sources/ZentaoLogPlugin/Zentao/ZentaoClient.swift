@@ -252,10 +252,10 @@ public actor ZentaoClient {
     }
 
     /// 并发拉取从 `minDate`（yyyy-MM-dd）起各任务的工时记录，按日期分组返回。
-    public func myEstimates(since minDate: String, taskIDs: [Int]) async throws -> [String: [ZentaoEstimate]] {
+    public func myEstimates(since minDate: String, taskIDs: [Int], maxPages: Int = 5) async throws -> [String: [ZentaoEstimate]] {
         try await ensureLogin()
         if supportsEffortModule != false {
-            if let efforts = try await myEfforts(since: minDate) {
+            if let efforts = try await myEfforts(since: minDate, maxPages: maxPages) {
                 supportsEffortModule = true
                 return Dictionary(grouping: efforts, by: \.date)
             }
@@ -288,10 +288,10 @@ public actor ZentaoClient {
         return grouped
     }
 
-    private func myEfforts(since minDate: String) async throws -> [ZentaoEstimate]? {
+    private func myEfforts(since minDate: String, maxPages: Int = 5) async throws -> [ZentaoEstimate]? {
         var collected: [ZentaoEstimate] = []
-        let maxPages = 5
-        for page in 1...maxPages {
+        let pageLimit = max(1, maxPages)
+        for page in 1...pageLimit {
             let obj = try await getJSON("my-effort-all-date_desc-0-100-\(page).json")
             guard let list = Self.parseEfforts(obj) else {
                 return page == 1 ? nil : collected
@@ -302,7 +302,7 @@ public actor ZentaoClient {
             let pager = obj["pager"] as? [String: Any]
             let pageTotal = Self.int(pager?["pageTotal"]) ?? 1
             let oldestDate = list.map(\.date).filter { !$0.isEmpty }.min()
-            if list.isEmpty || oldestDate == nil || oldestDate! < minDate || page >= min(pageTotal, maxPages) {
+            if list.isEmpty || oldestDate == nil || oldestDate! < minDate || page >= min(pageTotal, pageLimit) {
                 break
             }
         }

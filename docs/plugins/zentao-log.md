@@ -9,14 +9,16 @@
 | `ZentaoLogPlugin.swift` | `ZentaoLogPlugin`, `LogReminderScheduler` | 插件入口（左侧栏归入「汇报」分组并显示为「日报」，设置与菜单栏保留「禅道日志」）、首页快捷操作/一句话记日志、对话意图路由、菜单栏状态与提醒调度 |
 | `ZentaoChatHandler.swift` | `ZentaoChatHandler`, `ZentaoChatIntent` | 识别首页对话中的生成/查看日报及 `记日志：` 指令（过滤代码/调试类提问） |
 | `Views/ZentaoDailyChatCard.swift` | `ZentaoDailyChatCard` | 在首页聊天流内直接渲染并操作的日报卡片（切换禅道任务、调整工时、修改内容、记加班、重新生成与提交禅道） |
-| `LogModel.swift` | `LogModel` | `@Observable` 业务状态：扫描、任务/已写工时同步、草稿读写、当日工时/加班、提交与 AI 解析 |
+| `LogModel.swift` | `LogModel`, `LogViewMode` | `@Observable` 业务状态：扫描、任务/已写工时同步（含最近 7 天与按月日历数据缓存）、草稿读写、当日工时/加班、提交与 AI 解析 |
+| `EffortCalendarHelper.swift` | `EffortCalendarLayout`, `EffortCalendarCell`, `EffortCalendarDayStatus`, `EffortCalendarMonthSummary` | 月历视图网格计算（周一对齐）、单日工时状态判定与自然月工时汇总逻辑 |
 | `DailyLogQuery.swift` | `ZentaoDailyLogService`, `DailyLogItem`, `DailyLogRangeResult` | 面向周报等跨天插件的只读区间日报查询服务（融合禅道远端、本地已提交与未提交草稿并去重） |
 | `Git/GitScanner.swift` | `GitScanner`, `RepoActivity`, `GitCommit`, `GitPeriodStats`, `GitMonthlyStats`, `GitMonthlyRawCommit`, `RepoWorkspaceStatus` | 多层级发现 Git 仓库、按作者邮箱和本地当天 00:00–24:00 扫描提交（跨仓库按哈希去重），提供年度/季度 `periodStats`、月度细分 `monthlyStats`（含合并/净提交、主贡献者、高峰日、Bug/接口/部署分类）并巡检未提交改动与未推送提交（`workspaceStatus`） |
 | `Draft/DraftGenerator.swift` | `DraftGenerator`, `DraftEntry`, `DraftInput` | 按工作日/下班时间拆条、权重分配工时、AI 结构化生成与失败拼接兜底、剩余工时递减 |
-| `Zentao/ZentaoClient.swift` | `ZentaoClient`, `ZentaoTask`, `ZentaoEstimate`, `ZentaoBug` | 禅道 PATH_INFO `.json` 客户端（登录、自动重登、企业版 `effort` 与开源版 `recordEstimate` 兼容、提交回查、指派给我的任务与 Bug 列表） |
+| `Zentao/ZentaoClient.swift` | `ZentaoClient`, `ZentaoTask`, `ZentaoEstimate`, `ZentaoBug` | 禅道 PATH_INFO `.json` 客户端（登录、自动重登、企业版 `effort` 与开源版 `recordEstimate` 兼容、可配分页上限的历史工时查询、提交回查、指派给我的任务与 Bug 列表） |
 | `ZentaoAssignedWatcher.swift` | `ZentaoAssignedWatcher`, `ZentaoAssignedDiff` | 后台低频巡检新指派或重新激活的禅道 Bug 与任务，首次静默建立基线，后续增量弹窗并支持一键转待办 |
 | `Store/LogSettings.swift` | `LogKeys`, `LogMigrations`, `LogStore` | SQLite 持久化（仓库映射、本地提交记录、上次任务、未提交草稿） |
-| `Views/LogView.swift` | `LogView`, `JournalDayRingStrip`, `JournalWorkHoursCard`, `JournalCommitSlipCard`, `JournalDraftCard`, `JournalRecordedCard`, `OvertimeSheet`, `ZentaoAssignedSheet` | 双页活页手账主视图（左页撕历、7 天圆环打卡条、三段工时刻度与 Git 小票摘录；右页橡皮印章、荧光笔重点标黄、待提交草稿与已入账记录；支持「我的禅道」任务/Bug 速览与一键转草稿/转待办/复制 Commit 前缀） |
+| `Views/LogView.swift` | `LogView`, `JournalDayRingStrip`, `JournalWorkHoursCard`, `JournalCommitSlipCard`, `JournalDraftCard`, `JournalRecordedCard`, `OvertimeSheet`, `ZentaoAssignedSheet` | 双页活页手账与月历模式切换主视图（左页撕历、7 天圆环打卡条与整月日历入口、三段工时刻度与 Git 小票摘录；右页橡皮印章、荧光笔重点标黄、待提交草稿与已入账记录；支持「我的禅道」任务/Bug 速览与一键转草稿/转待办/复制 Commit 前缀） |
+| `Views/EffortCalendarView.swift` | `EffortCalendarView`, `EffortCalendarDayCell`, `EffortCalendarDayInspector` | 仿禅道 `effort-calendar.html` 的整月日报日历视图（周一~周日 7 列日历网格、格内展示每天每条工时与内容摘要、达标/未满/漏填/加班/休息状态标识、月度工时统计与右侧单日明细/跳转补录面板） |
 | `Views/LogSettingsView.swift` | `ZentaoAccountSettings`, `RepoSettings`, `GenerateSettings`, `ReminderSettings` | 四个设置页：禅道账号、仓库映射、生成提示词与工时、提醒时间与样式 |
 
 ## 当日需填工时与「正常 + 加班」拆条生成
@@ -34,6 +36,19 @@
      - 仅单侧有提交时，用全部有效提交生成正常工时日志，并基于主工作摘要合成一条独立的加班日志（`isOvertime = true`）。
    - 若正常工时已录满或休息日仅设置加班，则仅生成 `isOvertime = true` 的加班草稿。
    - 手动指定的任务剩余工时会沿用，其余待提交草稿按顺序通过 `recomputeLefts` 对同一任务逐条扣减剩余工时 `left`。
+
+## 月度日报日历视图（月历模式）
+
+`LogView` 在顶部操作栏提供「手账 / 月历」模式切换胶囊，并在左页「最近 7 天」圆环条上方提供「整月日历 →」快捷入口，切换至 `JournalSheetShell` 承载的 `EffortCalendarView`：
+
+1. **整月 7 列日历网格（对齐禅道 `effort-calendar.html`）**：
+   - 按周一至周日展示完整自然月及首尾跨月日期格，结合 `WorkCalendar` 标记法定节假日（`休` / 节日名）、调休补班（`班`）与周末休息日。
+   - 每个日期格直接展示当天的多条已入账日报与未提交草稿（左侧松绿/紫色/琥珀色条标识正常/加班/草稿、工时与单行工作摘要，超过 3 条显示溢出计数），并根据当日工时与目标工时用颜色标出「已达标」「未满/草稿」「漏填」「加班」「休息」。
+2. **月度统计与历史月份拉取**：
+   - 顶部提供上一月/下一月、年月下拉选择器与「本月」跳转，并汇总当月总工时、加班工时、待交草稿工时、已填满工作日数与漏填天数。
+   - `LogModel.loadMonthRecorded` 先用本地数据库瞬间填充月份视图，再通过 `ZentaoClient.myEstimates(..., maxPages: 20)` 拉取对应历史月份的远端禅道工时记录与已完成任务信息并缓存。
+3. **单日明细与快捷补录**：
+   - 单击日期格在右侧详情面板（窄屏为下方）展示当日工时进度条与全部日报完整正文（支持荧光笔标重点与文本复制）；双击日期格或点击「去这天写/补录日报」即可跳回该日期的双页手账扫描 Git 并生成/提交日报；顶栏另提供「禅道原页」按钮一键在浏览器打开 `<baseURL>/effort-calendar.html`。
 
 ## 全局快捷记日志
 

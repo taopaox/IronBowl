@@ -452,24 +452,165 @@ public struct JournalSpreadShell<HeaderActions: View, LeftPage: View, RightPage:
                 }
             }
 
-            journalSloganFooter(palette: p)
+            JournalSloganFooter(palette: p)
                 .padding(.bottom, 10)
         }
         .background(p.desk)
     }
 
-    private func journalSloganFooter(palette p: JournalPalette) -> some View {
+    private func topBar(palette p: JournalPalette) -> some View {
+        JournalTopBarView(
+            chapter: chapter,
+            settings: settings,
+            statusState: statusState,
+            statusBadgeText: statusBadgeText,
+            palette: p,
+            sidebarCollapsed: sidebarCollapsed
+        ) {
+            headerActions
+        }
+    }
+}
+
+/// 单页宽幅活页手账外壳（保留手账顶栏、封面框、右侧章节索引签与底部标语，适合月历等全宽表格/日历视图）。
+public struct JournalSheetShell<HeaderActions: View, Content: View>: View {
+    let chapter: JournalChapter
+    let settings: SettingsStore
+    let statusState: JournalStatusState
+    let statusBadgeText: String?
+    let showHistoryTab: Bool
+    let onSelectChapter: ((JournalChapter) -> Void)?
+    let onOpenHistory: (() -> Void)?
+    @ViewBuilder let headerActions: HeaderActions
+    @ViewBuilder let content: Content
+
+    @Environment(\.sidebarCollapsed) private var sidebarCollapsed
+
+    public init(
+        chapter: JournalChapter,
+        settings: SettingsStore,
+        statusState: JournalStatusState = .completed,
+        statusBadgeText: String? = nil,
+        showHistoryTab: Bool = false,
+        onSelectChapter: ((JournalChapter) -> Void)? = nil,
+        onOpenHistory: (() -> Void)? = nil,
+        @ViewBuilder headerActions: () -> HeaderActions,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.chapter = chapter
+        self.settings = settings
+        self.statusState = statusState
+        self.statusBadgeText = statusBadgeText
+        self.showHistoryTab = showHistoryTab
+        self.onSelectChapter = onSelectChapter
+        self.onOpenHistory = onOpenHistory
+        self.headerActions = headerActions()
+        self.content = content()
+    }
+
+    private var preset: JournalPaperPreset {
+        settings[JournalKeys.paperPreset]
+    }
+
+    private var palette: JournalPalette {
+        JournalPalette(preset: preset)
+    }
+
+    public var body: some View {
+        let p = palette
+        let statusColor = statusState.color(in: p)
+        VStack(spacing: 0) {
+            JournalTopBarView(
+                chapter: chapter,
+                settings: settings,
+                statusState: statusState,
+                statusBadgeText: statusBadgeText,
+                palette: p,
+                sidebarCollapsed: sidebarCollapsed
+            ) {
+                headerActions
+            }
+
+            HStack(alignment: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    Rectangle()
+                        .fill(statusColor)
+                        .frame(height: statusState == .unwritten ? 5 : 3.5)
+
+                    content
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+                .background {
+                    p.paper
+                    JournalGridBackground(lineColor: p.paperGrid)
+                }
+                .overlay {
+                    if statusState == .unwritten {
+                        Rectangle()
+                            .strokeBorder(p.stampRed.opacity(0.32), lineWidth: 2)
+                    }
+                }
+                .clipShape(.rect(cornerRadius: 10))
+                .padding(5)
+                .background {
+                    RoundedRectangle(cornerRadius: 14)
+                        .fill(p.cover)
+                        .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
+                }
+
+                if onSelectChapter != nil || (showHistoryTab && onOpenHistory != nil) {
+                    JournalIndexTabs(
+                        activeChapter: chapter,
+                        showHistory: showHistoryTab && onOpenHistory != nil,
+                        palette: p,
+                        onSelectChapter: onSelectChapter,
+                        onOpenHistory: onOpenHistory
+                    )
+                    .padding(.top, 24)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            JournalSloganFooter(palette: p)
+                .padding(.bottom, 10)
+        }
+        .background(p.desk)
+    }
+}
+
+private struct JournalSloganFooter: View {
+    let palette: JournalPalette
+
+    var body: some View {
         Text(AppBrand.slogan)
             .font(JournalPalette.serif(12, .regular))
             .tracking(1.4)
-            .foregroundStyle(p.inkSecondary.opacity(0.78))
+            .foregroundStyle(palette.inkSecondary.opacity(0.78))
+    }
+}
+
+private struct JournalTopBarView<HeaderActions: View>: View {
+    let chapter: JournalChapter
+    let settings: SettingsStore
+    let statusState: JournalStatusState
+    let statusBadgeText: String?
+    let palette: JournalPalette
+    let sidebarCollapsed: Bool
+    @ViewBuilder let headerActions: HeaderActions
+
+    private var preset: JournalPaperPreset {
+        settings[JournalKeys.paperPreset]
     }
 
-    private func topBar(palette p: JournalPalette) -> some View {
+    var body: some View {
+        let p = palette
         let chapterColor = chapter.tabColor(in: p)
         let statusColor = statusState.color(in: p)
 
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             HStack(spacing: 8) {
                 Text(chapter.title)
                     .font(DS.font(12, .heavy))

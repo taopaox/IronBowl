@@ -9,6 +9,7 @@ public nonisolated enum DevToolsTab: String, CaseIterable, Hashable, Sendable {
     case services = "本地服务"
     case ports = "端口管家"
     case http = "HTTP / cURL"
+    case hosts = "Hosts 切换"
     case offline = "离线转换"
 }
 
@@ -45,6 +46,12 @@ final class DevToolsModel {
     var httpStatusMessage: String?
     var httpErrorMessage: String?
 
+    var selectedHostsProfileID: String?
+    var systemHostsContent = ""
+    var isApplyingHosts = false
+    var hostsStatusMessage: String?
+    var hostsErrorMessage: String?
+
     @ObservationIgnored nonisolated(unsafe) private var replayCurlObserver: NSObjectProtocol?
 
     @ObservationIgnored private var cachedDevDirsKey: (gitRoot: String, extra: [String], custom: [String])?
@@ -70,6 +77,8 @@ final class DevToolsModel {
             await self?.refreshPorts()
         }
         self.selectedServiceID = context.settings[DevToolsKeys.localServices].first?.id
+        self.selectedHostsProfileID = context.settings[DevToolsKeys.hostsProfiles].first?.id
+        self.systemHostsContent = (try? HostsSystemWriter.readSystemHosts()) ?? ""
         self.replayCurlObserver = NotificationCenter.default.addObserver(
             forName: .ironBowlReplayCurlInDevTools,
             object: nil,
@@ -117,6 +126,130 @@ final class DevToolsModel {
     var httpEnvVariables: [HTTPEnvVariable] {
         get { context.settings[DevToolsKeys.httpEnvVariables] }
         set { context.settings[DevToolsKeys.httpEnvVariables] = newValue }
+    }
+
+    var hostsProfiles: [HostsProfile] {
+        get { context.settings[DevToolsKeys.hostsProfiles] }
+        set { context.settings[DevToolsKeys.hostsProfiles] = newValue }
+    }
+
+    var enabledHostsProfiles: [HostsProfile] {
+        hostsProfiles.filter(\.isEnabled)
+    }
+
+    var hostsHasPendingChanges: Bool {
+        let desired = HostsFileProcessor.buildManagedBlock(profiles: hostsProfiles)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let actual = (HostsFileProcessor.extractManagedBlock(from: systemHostsContent) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return desired != actual
+    }
+
+    var hostsValidationIssues: [HostsValidationIssue] {
+        enabledHostsProfiles.flatMap { profile in
+            HostsFileProcessor.parseEntries(from: profile.content, profileID: profile.id, profileName: profile.name).issues
+        }
+    }
+
+    var hostsConflicts: [HostsDomainConflict] {
+        HostsFileProcessor.detectConflicts(in: hostsProfiles)
+    }
+
+    func reloadSystemHosts() {
+        do {
+            systemHostsContent = try HostsSystemWriter.readSystemHosts()
+            hostsErrorMessage = nil
+        } catch {
+            hostsErrorMessage = error.localizedDescription
+        }
+    }
+
+    func createHostsProfile() {
+        let nextIndex = hostsProfiles.count + 1
+        let created = HostsProfile(
+            name: "环境 \(nextIndex)",
+            content: "# 示例映射\n127.0.0.1 dev.local.example\n"
+        )
+        var list = hostsProfiles
+        list.append(created)
+        hostsProfiles = list
+        selectedHostsProfileID = created.id
+        hostsStatusMessage = nil
+        hostsErrorMessage = nil
+    }
+
+    func updateHostsProfile(id: String, name: String? = nil, notes: String? = nil, content: String? = nil) {
+        guard let index = hostsProfiles.firstIndex(where: { $0.id == id }) else { return }
+        var list = hostsProfiles
+        if let name { list[index].name = name }
+        if let notes { list[index].notes = notes }
+        if let content { list[index].content = content }
+        list[index].updatedAt = Date()
+        hostsProfiles = list
+    }
+
+    func setHostsProfileEnabled(id: String, enabled: Bool) {
+        var list = hostsProfiles
+        guard let idx = list.firstIndex(where: { $0.id == id }) else { return }
+        list[idx].isEnabled = enabled
+        list[idx].updatedAt = Date()
+        hostsProfiles = list
+    }
+
+    func activateOnlyHostsProfile(id: String) {
+        var list = hostsProfiles
+        for idx in list.indices {
+            list[idx].isEnabled = (list[idx].id == id)
+            list[idx].updatedAt = Date()
+        }
+        hostsProfiles = list
+    }
+
+    func disableAllHostsProfiles() {
+        var list = hostsProfiles
+        for idx in list.indices {
+            list[idx].isEnabled = false
+            list[idx].updatedAt = Date()
+        }
+        hostsProfiles = list
+    }
+
+    func deleteHostsProfile(id: String) {
+        hostsProfiles = hostsProfiles.filter { $0.id != id }
+        if selectedHostsProfileID == id {
+            selectedHostsProfileID = hostsProfiles.first?.id
+        }
+    }
+
+    func applyHostsToSystem() async {
+        guard !isApplyingHosts else { return }
+        isApplyingHosts = true
+        hostsErrorMessage = nil
+        hostsStatusMessage = nil
+        defer { isApplyingHosts = false }
+
+        let currentSystem: String
+        do {
+            currentSystem = try HostsSystemWriter.readSystemHosts()
+            systemHostsContent = currentSystem
+        } catch {
+            hostsErrorMessage = error.localizedDescription
+            return
+        }
+
+        let merged = HostsFileProcessor.merge(systemContent: currentSystem, profiles: hostsProfiles)
+        switch await HostsSystemWriter.applyToSystem(mergedContent: merged) {
+        case .success:
+            reloadSystemHosts()
+            let activeCount = enabledHostsProfiles.count
+            hostsStatusMessage = activeCount > 0
+                ? "已写入系统 /etc/hosts 并刷新 DNS 缓存（启用 \(activeCount) 个分组）。"
+                : "已清理托管区块、还原系统 /etc/hosts 并刷新 DNS 缓存。"
+        case .failure(.userCancelled):
+            hostsStatusMessage = HostsApplyError.userCancelled.localizedDescription
+        case .failure(let err):
+            hostsErrorMessage = err.localizedDescription
+        }
     }
 
     var bearerTokenInRequest: String? {
@@ -468,6 +601,15 @@ public final class DevToolsPlugin: IronBowlPlugin {
                 let count = model.activeServiceCount
                 return count > 0 ? "服务 \(count)" : nil
             },
+            MenuBarItem(id: "devtools.hosts", title: "当前生效的 Hosts 环境") {
+                let enabled = model.enabledHostsProfiles
+                guard !enabled.isEmpty else { return nil }
+                if enabled.count == 1 {
+                    let name = enabled[0].name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return "Hosts \(name.isEmpty ? "自定义" : name)"
+                }
+                return "Hosts \(enabled.count)组"
+            },
             MenuBarItem(id: "devtools.ports", title: "关注端口活跃数") {
                 let count = model.activeWatchedCount
                 return count > 0 ? "端口 \(count)" : nil
@@ -524,6 +666,17 @@ public final class DevToolsPlugin: IronBowlPlugin {
                 model.activeTab = .http
                 model.context.openPlugin(Self.pluginID)
             },
+            PaletteCommand(
+                id: "devtools.tab.hosts",
+                title: "打开 Hosts 环境切换",
+                subtitle: "分组管理并安全切换系统 /etc/hosts",
+                keywords: ["hosts", "dns", "env", "环境", "域名"],
+                systemImage: "network.badge.shield.half.filled"
+            ) {
+                model.activeTab = .hosts
+                model.reloadSystemHosts()
+                model.context.openPlugin(Self.pluginID)
+            },
         ]
         for svc in model.localServices.prefix(8) {
             let isActive = model.serviceManager.runtime(for: svc.id).status.isActive
@@ -545,6 +698,24 @@ public final class DevToolsPlugin: IronBowlPlugin {
                         await model.serviceManager.start(svc)
                     }
                 }
+            })
+        }
+        for profile in model.hostsProfiles.prefix(8) {
+            let cleanName = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayName = cleanName.isEmpty ? "未命名分组" : cleanName
+            cmds.append(PaletteCommand(
+                id: "devtools.hosts.activate.\(profile.id)",
+                title: "切换 Hosts：\(displayName)",
+                subtitle: "仅启用该分组并前往 Hosts 面板应用到系统",
+                keywords: ["hosts", "dns", "环境", displayName],
+                systemImage: "network.badge.shield.half.filled",
+                badge: profile.isEnabled ? "已启用" : nil
+            ) {
+                model.activateOnlyHostsProfile(id: profile.id)
+                model.selectedHostsProfileID = profile.id
+                model.activeTab = .hosts
+                model.reloadSystemHosts()
+                model.context.openPlugin(Self.pluginID)
             })
         }
         return cmds

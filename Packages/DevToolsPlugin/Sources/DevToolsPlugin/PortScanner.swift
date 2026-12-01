@@ -11,6 +11,7 @@ public enum DevToolsKeys {
     public static let httpSavedRequests = SettingKey<[HTTPReplayRequest]>("devtools.httpSavedRequests", default: [])
     public static let httpRecentHistory = SettingKey<[HTTPReplayHistoryItem]>("devtools.httpRecentHistory", default: [])
     public static let httpEnvVariables = SettingKey<[HTTPEnvVariable]>("devtools.httpEnvVariables", default: [])
+    public static let hostsProfiles = SettingKey<[HostsProfile]>("devtools.hostsProfiles", default: [])
 }
 
 /// 本地 TCP 监听端口条目。

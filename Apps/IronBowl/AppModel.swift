@@ -572,7 +572,7 @@ final class AppModel {
             text.hasPrefix("已写") ? .green : .rose
         case "zentao.bugs":
             .rose
-        case "calendar.nextMeeting":
+        case "calendar.nextMeeting", "devtools.hosts":
             .amber
         case "devtools.services":
             .green

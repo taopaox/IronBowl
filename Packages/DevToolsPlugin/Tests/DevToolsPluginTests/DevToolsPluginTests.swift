@@ -296,3 +296,62 @@ import Testing
     let resolved = HTTPReplayEngine.resolveVariables(in: "Bearer {{token}} / {{disabled}} / {{missing}}", variables: vars)
     #expect(resolved == "Bearer secret-123 / {{disabled}} / {{missing}}")
 }
+
+@Test func hostsProcessorValidatesDetectsConflictsAndMergesSafely() {
+    // 1. IP 校验（IPv4、IPv6、带作用域 IPv6 与非法地址）
+    #expect(HostsFileProcessor.isValidIPAddress("127.0.0.1"))
+    #expect(HostsFileProcessor.isValidIPAddress("::1"))
+    #expect(HostsFileProcessor.isValidIPAddress("fe80::1%lo0"))
+    #expect(!HostsFileProcessor.isValidIPAddress("999.1.1.1"))
+    #expect(!HostsFileProcessor.isValidIPAddress("not-an-ip"))
+
+    // 2. 行解析与行号错误提示
+    let sample = """
+    # 注释行
+    127.0.0.1 api.dev.local auth.dev.local # 行尾注释
+    10.0.0.256 bad-ip.local
+    127.0.0.1
+    127.0.0.1 https://with-scheme.local
+    """
+    let parsed = HostsFileProcessor.parseEntries(from: sample, profileID: "p1", profileName: "联调")
+    #expect(parsed.entries.count == 1)
+    #expect(parsed.entries[0].ip == "127.0.0.1")
+    #expect(parsed.entries[0].domains == ["api.dev.local", "auth.dev.local"])
+    #expect(parsed.issues.map(\.lineNumber) == [3, 4, 5])
+
+    // 3. 跨分组冲突检测（仅启用分组参与，同 IP 不报冲突）
+    let p1 = HostsProfile(id: "1", name: "测试", content: "10.0.0.1 api.example.com\n10.0.0.2 same.example.com", isEnabled: true)
+    let p2 = HostsProfile(id: "2", name: "预发", content: "10.0.0.9 api.example.com\n10.0.0.2 same.example.com", isEnabled: true)
+    let p3 = HostsProfile(id: "3", name: "未启用", content: "10.0.0.88 api.example.com", isEnabled: false)
+    let conflicts = HostsFileProcessor.detectConflicts(in: [p1, p2, p3])
+    #expect(conflicts.count == 1)
+    #expect(conflicts[0].domain == "api.example.com")
+    #expect(conflicts[0].assignments.count == 2)
+
+    // 4. 非破坏性合并：首次追加、重复合并幂等替换、全关闭后无损还原
+    let systemHosts = """
+    ##
+    # Host Database
+    ##
+    127.0.0.1 localhost
+    ::1 localhost
+    """
+    let mergedOnce = HostsFileProcessor.merge(systemContent: systemHosts, profiles: [p1])
+    #expect(mergedOnce.contains("127.0.0.1 localhost"))
+    #expect(mergedOnce.contains(HostsFileProcessor.startMarker))
+    #expect(mergedOnce.contains("# [测试]\n10.0.0.1 api.example.com"))
+    #expect(mergedOnce.contains(HostsFileProcessor.endMarker))
+
+    // 重复合并替换为 p2，且不产生重复托管块
+    let mergedTwice = HostsFileProcessor.merge(systemContent: mergedOnce, profiles: [p2])
+    #expect(mergedTwice.components(separatedBy: HostsFileProcessor.startMarker).count == 2)
+    #expect(mergedTwice.contains("10.0.0.9 api.example.com"))
+    #expect(!mergedTwice.contains("10.0.0.1 api.example.com"))
+
+    // 全部停用后干净移除托管块并保留原始系统条目
+    let restored = HostsFileProcessor.merge(systemContent: mergedTwice, profiles: [])
+    #expect(!restored.contains(HostsFileProcessor.startMarker))
+    #expect(!restored.contains(HostsFileProcessor.endMarker))
+    #expect(restored.contains("127.0.0.1 localhost"))
+    #expect(restored.contains("::1 localhost"))
+}

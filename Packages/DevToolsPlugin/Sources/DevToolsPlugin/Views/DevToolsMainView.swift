@@ -73,6 +73,13 @@ struct DevToolsMainView: View {
                     }
                     .buttonStyle(.dsPrimary)
                     .disabled(model.isScanningPorts)
+                case .hosts:
+                    Button {
+                        model.createHostsProfile()
+                    } label: {
+                        Label("新建分组", systemImage: "plus")
+                    }
+                    .buttonStyle(.dsPrimary)
                 case .http, .offline:
                     EmptyView()
                 }
@@ -109,6 +116,8 @@ struct DevToolsMainView: View {
                         model.activeTab = .offline
                     }
                 )
+            case .hosts:
+                HostsView(model: model)
             case .offline:
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {

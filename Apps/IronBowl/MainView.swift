@@ -337,28 +337,33 @@ struct Sidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // 顶部：给红绿灯与展开/收起按钮留位置
-            Color.clear
-                .frame(height: 40)
-                .windowTitleBar()
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Text(AppBrand.name).font(DS.font(17, .semibold))
-                    Text(Bundle.main.displayVersion)
-                        .font(DS.font(11, .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(DS.textTertiary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(DS.well, in: .capsule)
-                        .help("当前版本 \(Bundle.main.fullVersion)")
-                }
-
-                DSSloganView(style: .sidebar)
+            // 顶部：与红绿灯、展开/收起按钮同一行展示品牌名与版本号
+            HStack(spacing: 5) {
+                Text(AppBrand.name)
+                    .font(DS.font(14.5, .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Text(Bundle.main.displayVersion)
+                    .font(DS.font(10, .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.textTertiary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(DS.well, in: .capsule)
             }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 10)
+            .padding(.leading, 78)
+            .padding(.trailing, DS.s(32) + 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: DS.s(28) + 12)
+            .windowTitleBar()
+            .help("\(AppBrand.name) \(Bundle.main.fullVersion)\n\(AppBrand.slogan)")
+
+            DSSloganView(style: .compact)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 7)
+                .help(AppBrand.slogan)
 
             Button {
                 app.commandPalette.show()
@@ -386,7 +391,7 @@ struct Sidebar: View {
             .buttonStyle(.plain)
             .help("打开全局命令面板与全文搜索 (⌘K / ⌃⌥⌘K)")
             .padding(.horizontal, 10)
-            .padding(.bottom, 8)
+            .padding(.bottom, 6)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {

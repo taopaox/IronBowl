@@ -42,7 +42,7 @@ IronBowl 的 UI 规范集中在 [`DesignSystem.swift`](../../Packages/IronBowlKi
 | `DSToggle` / `DSPicker` / `DSStepper` / `DSTabs` | 绿色开关、浮层卡片下拉选择器（[`DSPicker.swift`](../../Packages/IronBowlKit/Sources/IronBowlKit/UI/DSPicker.swift)，支持 `DSPickerOption` 副标题与绿色选中对勾）、数字步进器、分段标签 |
 | `DSSidebarItem` / `DSSidebarSection` | 侧边栏条目（支持 `badgeColor` 语义状态角标）与分区小标题 |
 | `DSPrimaryButtonStyle` 等 | `.dsPrimary`、`.dsSecondary`、`.dsGhost`、`.dsChip`、`.textFieldStyle(.ds)` |
-| `AppBrand` / `DSSloganView` | 全局品牌常量（[`AppBrand.swift`](../../Packages/IronBowlKit/Sources/IronBowlKit/Core/AppBrand.swift)，含单行 `slogan` 与双行断句 `twoLineSlogan`）与无框衬线标语组件（支持 `hero` / `sidebar` / `banner` / `inline` 四种样式，辅以纤细暖琥珀竖线/细线点缀），统一展示「先把饭碗端稳，再慢慢加菜，不烧心。」 |
+| `AppBrand` / `DSSloganView` | 全局品牌常量（[`AppBrand.swift`](../../Packages/IronBowlKit/Sources/IronBowlKit/Core/AppBrand.swift)，含单行 `slogan` 与双行断句 `twoLineSlogan`）与无框衬线标语组件（支持 `hero` / `sidebar` / `compact` / `banner` / `inline` 五种样式，其中 `compact` 为主侧栏单行紧凑样式，辅以纤细暖琥珀竖线/细线点缀），统一展示「先把饭碗端稳，再慢慢加菜，不烧心。」 |
 | `Tag`（`Format.swift`） | 圆角胶囊语义标签 |
 | `DSAppearanceSettingsView` / `DSHolidaySettingsView` | 主应用与独立版万年历复用的外观与节假日设置视图 |
 

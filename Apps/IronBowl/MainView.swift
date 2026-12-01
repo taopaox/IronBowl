@@ -329,6 +329,12 @@ struct Sidebar: View {
         collapsedDirsRaw = set.sorted().joined(separator: ",")
     }
 
+    private func expandDir(_ id: String) {
+        var set = collapsedDirs
+        guard set.remove(id) != nil else { return }
+        collapsedDirsRaw = set.sorted().joined(separator: ",")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // 顶部：给红绿灯与展开/收起按钮留位置
@@ -526,8 +532,7 @@ struct Sidebar: View {
         )
         if plugin.isSidebarDirectory {
             SidebarDirectoryHeader(
-                title: plugin.sidebarTitle,
-                systemImage: plugin.systemImage,
+                plugin: plugin,
                 selected: app.selection == plugin.id && !hasSelectedChild,
                 isCollapsed: isDirCollapsed(plugin.id),
                 hasChildren: !children.isEmpty,
@@ -541,6 +546,13 @@ struct Sidebar: View {
                     }
                 }
             )
+            .onChange(of: children.count) { oldCount, newCount in
+                if newCount > oldCount, isDirCollapsed(plugin.id) {
+                    withAnimation(.snappy(duration: 0.18)) {
+                        expandDir(plugin.id)
+                    }
+                }
+            }
             if !isDirCollapsed(plugin.id), !children.isEmpty {
                 ForEach(children) { item in
                     PinnedSidebarRow(
@@ -680,8 +692,7 @@ private struct SidebarWebPluginRow: View {
 }
 
 private struct SidebarDirectoryHeader: View {
-    let title: String
-    let systemImage: String
+    let plugin: IronBowlPlugin
     let selected: Bool
     let isCollapsed: Bool
     let hasChildren: Bool
@@ -690,21 +701,75 @@ private struct SidebarDirectoryHeader: View {
     @State private var hovering = false
 
     var body: some View {
+        let badge = plugin.sidebarBadge
+        let webOpen = plugin.isSidebarWebOpen
         HStack(spacing: 4) {
             Button(action: onSelect) {
                 HStack(spacing: 9) {
-                    Image(systemName: systemImage)
+                    Image(systemName: plugin.systemImage)
                         .font(DS.font(15))
                         .frame(width: DS.s(18))
-                    Text(title)
+                    Text(plugin.sidebarTitle)
                         .font(DS.font(14.5))
                         .lineLimit(1)
                     Spacer(minLength: 0)
+                    if let badge {
+                        Text(badge.text)
+                            .font(DS.font(10.5, .semibold))
+                            .foregroundStyle(badge.color)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(badge.color.opacity(0.14), in: .capsule)
+                            .overlay { Capsule().strokeBorder(badge.color.opacity(0.32)) }
+                    }
                 }
                 .foregroundStyle(DS.text)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+
+            if webOpen {
+                if hovering {
+                    HStack(spacing: 2) {
+                        Menu {
+                            webMenuContent()
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(DS.font(12))
+                                .foregroundStyle(DS.textSecondary)
+                                .frame(width: DS.s(22), height: DS.s(22))
+                                .contentShape(.rect)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+
+                        Button {
+                            plugin.onSidebarCloseWeb()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(DS.font(11, .medium))
+                                .foregroundStyle(DS.textSecondary)
+                                .frame(width: DS.s(20), height: DS.s(20))
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .help("关闭网页")
+                    }
+                } else if badge == nil {
+                    if plugin.isSidebarWebSuspended {
+                        Image(systemName: "moon.zzz")
+                            .font(DS.font(11))
+                            .foregroundStyle(DS.textTertiary)
+                            .padding(.trailing, hasChildren ? 1 : 3)
+                    } else {
+                        Circle()
+                            .fill(DS.success)
+                            .frame(width: 6, height: 6)
+                            .padding(.trailing, hasChildren ? 2 : 5)
+                    }
+                }
+            }
 
             if hasChildren {
                 Button(action: onToggleCollapse) {
@@ -715,14 +780,36 @@ private struct SidebarDirectoryHeader: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .help(isCollapsed ? "展开 \(title) 目录" : "收起 \(title) 目录")
+                .help(isCollapsed ? "展开 \(plugin.sidebarTitle) 目录" : "收起 \(plugin.sidebarTitle) 目录")
             }
         }
         .padding(.horizontal, 10)
         .frame(height: DS.s(30))
         .background(selected ? DS.selected : hovering ? DS.hover : .clear, in: .rect(cornerRadius: DS.controlRadius))
         .contentShape(.rect)
+        .help(webOpen && plugin.isSidebarWebSuspended ? "\(plugin.sidebarTitle)（已休眠省内存，点击唤醒）" : plugin.sidebarTitle)
         .onHover { hovering = $0 }
+        .contextMenu {
+            if webOpen {
+                webMenuContent()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func webMenuContent() -> some View {
+        Button("打开\(plugin.sidebarTitle)", action: onSelect)
+        Divider()
+        Button("立即休眠") {
+            plugin.onSidebarSuspendWeb()
+        }
+        .disabled(plugin.isSidebarWebSuspended || !plugin.isSidebarWebOpen)
+        Button(plugin.isSidebarWebNeverSuspend ? "取消免休眠" : "设为免休眠") {
+            plugin.onSidebarToggleNeverSuspend()
+        }
+        Button("关闭网页") {
+            plugin.onSidebarCloseWeb()
+        }
     }
 }
 

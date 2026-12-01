@@ -124,7 +124,7 @@ struct FeishuMainView: View {
                     }
                 }
                 .buttonStyle(.dsSecondary)
-                .help(matchingPin == nil ? "把当前网页固定到主窗口左侧栏" : "编辑或取消该固定网页")
+                .help(matchingPin == nil ? "把当前网页固定到左侧栏「飞书知识库」下方" : "编辑或取消该固定网页")
                 .popover(isPresented: $showPinPopover, arrowEdge: .bottom) {
                     PinPageEditor(
                         model: model,

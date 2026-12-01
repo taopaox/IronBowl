@@ -150,3 +150,50 @@ import Testing
     #expect(homeSession.state == .tombstoned)
     #expect(homeSession.deferAutoWake == true)
 }
+
+@MainActor @Test func sidebarDirectoryExposesPinnedPagesUnderFeishu() throws {
+    let dbURL = FileManager.default.temporaryDirectory.appending(path: "ib-feishu-sidebar-\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: dbURL) }
+
+    let db = try AppDatabase(url: dbURL, migrations: [])
+    let settings = SettingsStore(database: db)
+    let web = WebSessionManager(settings: settings, startTimer: false, headlessForTesting: true)
+    let reminders = ReminderCenter(database: db)
+    let workCalendar = WorkCalendar(database: db, settings: settings)
+    let providers = AIProviderStore(settings: settings)
+    var openedPlugins: [String] = []
+    let context = PluginContext(
+        database: db,
+        settings: settings,
+        reminders: reminders,
+        workCalendar: workCalendar,
+        providers: providers,
+        webSessions: web,
+        openPlugin: { openedPlugins.append($0) },
+        openSettings: { _ in }
+    )
+
+    let plugin = FeishuPlugin()
+    plugin.start(context: context)
+    defer { plugin.stop() }
+
+    #expect(plugin.isSidebarDirectory == true)
+    #expect(plugin.sidebarPinnedItems.isEmpty)
+    #expect(plugin.sidebarChildren.isEmpty)
+
+    let model = try #require(plugin.model)
+    let first = try #require(model.pin(title: "研发规范", url: "https://my.feishu.cn/wiki/spec"))
+    let second = try #require(model.pin(title: "值班表", url: "https://my.feishu.cn/sheets/duty"))
+
+    #expect(plugin.sidebarPinnedItems.isEmpty)
+    let children = plugin.sidebarChildren
+    #expect(children.map(\.id) == [first.id, second.id])
+    #expect(children.map(\.title) == ["研发规范", "值班表"])
+    #expect(children.map(\.canMoveUp) == [false, true])
+    #expect(children.map(\.canMoveDown) == [true, false])
+    #expect(children.allSatisfy { !$0.isSelected })
+
+    children[1].action()
+    #expect(openedPlugins == [FeishuPlugin.pluginID])
+    #expect(plugin.sidebarChildren.map(\.isSelected) == [false, true])
+}

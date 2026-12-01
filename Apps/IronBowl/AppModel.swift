@@ -89,6 +89,8 @@ enum AppKeys {
     static let dockMode = SettingKey<DockMode>("app.dockMode", default: .whenWindowOpen)
     static let lastPlugin = SettingKey<String>("app.lastPlugin", default: AppModel.homeID)
     static let commandPaletteShortcut = SettingKey<Bool>("app.commandPalette.globalShortcut", default: true)
+    static let sidebarShowOffWork = SettingKey<Bool>("app.sidebar.showOffWork", default: true)
+    static let sidebarShowResourceMonitor = SettingKey<Bool>("app.sidebar.showResourceMonitor", default: true)
 }
 
 /// 应用级状态：共享服务 + 插件列表。

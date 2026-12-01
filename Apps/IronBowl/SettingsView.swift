@@ -494,6 +494,21 @@ struct AppearanceSettings: View {
             onAppearanceChange: { app.applyAppearance() },
             onFontScaleChange: { DS.fontScale = app.settings[AppKeys.fontScale] }
         )
+
+        DSSection("侧栏底部", footer: "下班时间与性能监控以紧凑状态条展示在侧栏左下角，点击可展开完整详情与快捷操作；也可在状态条上右键快速隐藏。") {
+            DSRow("显示下班时间", description: "在侧栏左下角展示下班倒计时与进度细线，点击可查看详情或设置加班。") {
+                DSToggle(isOn: Binding(
+                    get: { app.settings[AppKeys.sidebarShowOffWork] },
+                    set: { app.settings[AppKeys.sidebarShowOffWork] = $0 }
+                ))
+            }
+            DSRow("显示性能监控", description: "在侧栏左下角实时显示 CPU 与内存占用，关闭后同时停止后台采样。") {
+                DSToggle(isOn: Binding(
+                    get: { app.settings[AppKeys.sidebarShowResourceMonitor] },
+                    set: { app.settings[AppKeys.sidebarShowResourceMonitor] = $0 }
+                ))
+            }
+        }
     }
 }
 

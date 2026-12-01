@@ -594,3 +594,125 @@ import Testing
     #expect(!reminders.isPresenting(id: reminderID))
     #expect(reminders.history.first?.handledActionTitle == "今日已无下班安排")
 }
+
+@MainActor @Test func healthReminderSilencesForNonWorkdayMeetingsClockOutAndWorkHours() async throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "scheduler-health-\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let db = try AppDatabase(url: url, migrations: [])
+    let settings = SettingsStore(database: db)
+    settings[WorkCalendar.weekdaysKey] = [2, 3, 4, 5, 6]
+    settings[WorkCalendar.startKey] = "09:00"
+    settings[WorkCalendar.endKey] = "18:00"
+    settings[WorkCalendar.flexMinutesKey] = 0
+
+    let workCal = WorkCalendar(database: db, settings: settings)
+    let reminders = ReminderCenter(database: db)
+    let cal = Calendar.current
+
+    let wed1000 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 10, minute: 0))!
+    let wed1030 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 10, minute: 30))!
+    var ongoingMeeting: MeetingEvent? = MeetingEvent(
+        id: "m1",
+        title: "需求评审会",
+        startDate: wed1000.addingTimeInterval(-600),
+        endDate: wed1030
+    )
+
+    let scheduler = TaskScheduler(
+        database: db,
+        settings: settings,
+        workCalendar: workCal,
+        reminders: reminders,
+        ongoingMeetingProvider: { _ in ongoingMeeting }
+    )
+
+    let waterTask = HealthReminderPresetKind.water.makeDefaultTask(isEnabled: true)
+    let reminderID = TaskScheduler.healthReminderID(for: waterTask.id)
+
+    // 1. 会议进行中：evaluateHealthQuietReason 返回 .inMeeting，定时触发静默跳过不弹窗
+    let quiet1 = scheduler.evaluateHealthQuietReason(at: wed1000)
+    #expect(quiet1 == .inMeeting(title: "需求评审会", endDate: wed1030))
+
+    var dueTask = waterTask
+    dueTask.nextRunAt = wed1000
+    scheduler.saveTask(dueTask, now: wed1000.addingTimeInterval(-3600))
+    // 手动修正 nextRunAt 为 wed1000 以验证定时 tick
+    var storedTask = try #require(scheduler.tasks.first(where: { $0.id == waterTask.id }))
+    storedTask.nextRunAt = wed1000
+    TaskSchedulerStore(db: db).saveTask(storedTask)
+    scheduler.recomputeNextRuns(now: wed1000.addingTimeInterval(-60))
+    // 直接使用 interval 任务设到 1 分钟前再 tick
+    storedTask.nextRunAt = wed1000
+    storedTask.lastFiredSlot = nil
+    TaskSchedulerStore(db: db).saveTask(storedTask)
+
+    // 2. 上班前 / 下班后非工作时段静默
+    ongoingMeeting = nil
+    let wed0830 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 8, minute: 30))!
+    let wed1830 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 18, minute: 30))!
+    if case .outsideWorkHours = scheduler.evaluateHealthQuietReason(at: wed0830) {
+    } else {
+        Issue.record("预期上班前处于非工作时段静默")
+    }
+    if case .outsideWorkHours = scheduler.evaluateHealthQuietReason(at: wed1830) {
+    } else {
+        Issue.record("预期下班后处于非工作时段静默")
+    }
+
+    // 3. 休息日未加班静默，设置休息日加班并在加班窗口内允许提醒
+    let sat1000 = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 10, minute: 0))!
+    if case .nonWorkday = scheduler.evaluateHealthQuietReason(at: sat1000) {
+    } else {
+        Issue.record("预期周末未加班自动静默")
+    }
+    workCal.setOvertimeHours(4.0, on: sat1000)
+    #expect(scheduler.evaluateHealthQuietReason(at: sat1000) == nil)
+
+    // 4. 检测到已打下班卡：立即静默，且关闭活跃健康提醒
+    let wed1750 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 17, minute: 50))!
+    let wed1755 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 17, minute: 55))!
+    workCal.saveAttendance(AttendanceRecord(
+        date: WorkCalendar.dayString(wed1750),
+        clockIn: cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 9, minute: 0)),
+        clockOut: wed1750
+    ), notifyExternal: false)
+    #expect(scheduler.evaluateHealthQuietReason(at: wed1755) == .clockedOut(at: wed1750))
+
+    // 5. 手动试跑在静默期也允许强制预览，并在执行详情标明当前静默状态；收到下班卡通知可自动消卡
+    await scheduler.runNow(taskID: waterTask.id, now: wed1755)
+    #expect(reminders.isPresenting(id: reminderID))
+    let manualRun = scheduler.recentRuns.first(where: { $0.taskID == waterTask.id })
+    #expect(manualRun?.status == .succeeded)
+    #expect(manualRun?.detail.contains("手动试跑已强制预览") == true)
+
+    scheduler.dismissActiveClockOutReminders()
+    #expect(!reminders.isPresenting(id: reminderID))
+
+    // 6. 正常工作时段且无会议、无下班卡时：evaluateHealthQuietReason 返回 nil，action 定时触发正常弹窗
+    let thu1430 = cal.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 14, minute: 30))!
+    #expect(scheduler.evaluateHealthQuietReason(at: thu1430) == nil)
+    let healthAction = try #require(scheduler.action(id: TaskScheduler.coreHealthReminderActionID))
+    let dueCtx = ScheduledTaskExecutionContext(
+        task: waterTask,
+        trigger: .scheduled,
+        scheduledFor: thu1430,
+        now: thu1430,
+        parameters: waterTask.parameters
+    )
+    let normalOutcome = await healthAction.execute(dueCtx)
+    #expect(normalOutcome.status == .succeeded)
+    #expect(reminders.isPresenting(id: reminderID))
+    reminders.dismiss(id: reminderID)
+
+    // 7. 定时触发遇到会议中时，返回 .skipped 且不弹窗
+    ongoingMeeting = MeetingEvent(
+        id: "m2",
+        title: "周会",
+        startDate: thu1430.addingTimeInterval(-300),
+        endDate: thu1430.addingTimeInterval(1500)
+    )
+    let quietOutcome = await healthAction.execute(dueCtx)
+    #expect(quietOutcome.status == .skipped)
+    #expect(quietOutcome.summary.contains("周会"))
+    #expect(!reminders.isPresenting(id: reminderID))
+}

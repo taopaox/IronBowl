@@ -190,7 +190,10 @@ final class AppModel {
             reminders: reminders,
             openPlugin: { id in AppModel.shared?.open(plugin: id) },
             openSettings: { page in AppModel.shared?.openSettings(page: page) },
-            openOvertimeEditor: { AppModel.shared?.openOvertimeEditor() }
+            openOvertimeEditor: { AppModel.shared?.openOvertimeEditor() },
+            ongoingMeetingProvider: { date in
+                AppModel.shared?.calendarModel?.meetings.ongoingMeeting(at: date)
+            }
         )
         self.scheduler = scheduler
         systemMonitor = SystemMonitor { [weak webSessions] in

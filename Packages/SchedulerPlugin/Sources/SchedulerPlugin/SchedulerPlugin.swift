@@ -33,6 +33,11 @@ public final class SchedulerPlugin: IronBowlPlugin {
                 ]
             )
         }, seedID: TaskScheduler.defaultClockOutReminderTaskID)
+        for preset in HealthReminderPresetKind.builtinPresets {
+            context.scheduler.seedDefaultTaskIfNeeded({
+                preset.makeDefaultTask(isEnabled: false)
+            }, seedID: preset.builtinTaskID)
+        }
         context.scheduler.start()
     }
 

@@ -45,6 +45,18 @@ import Testing
     #expect(seeded.notifyStyle == .cornerCard)
     #expect(seeded.parameters["keepVisible"] == "true")
 
+    for preset in HealthReminderPresetKind.builtinPresets {
+        let healthTask = try #require(scheduler.tasks.first(where: { $0.id == preset.builtinTaskID }))
+        #expect(healthTask.actionID == TaskScheduler.coreHealthReminderActionID)
+        #expect(healthTask.name == preset.taskName)
+        #expect(!healthTask.isEnabled)
+        #expect(healthTask.schedule.kind == .interval)
+        #expect(healthTask.schedule.intervalMinutes == preset.defaultIntervalMinutes)
+        #expect(healthTask.parameters["skipDuringMeeting"] == "true")
+        #expect(healthTask.parameters["skipWhenClockedOut"] == "true")
+        #expect(healthTask.parameters["onlyDuringWorkHours"] == "true")
+    }
+
     scheduler.setEnabled(taskID: seeded.id, enabled: false)
 
     scheduler.saveTask(ScheduledTask(

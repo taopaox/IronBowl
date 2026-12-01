@@ -326,6 +326,7 @@ struct MenuPanel: View {
 
     private func shortcutEntries() -> [ShortcutEntry] {
         let unreadCount = app.reminders.unreadCount
+        let runningAgentCount = app.chat.runningThreadIDs.count
         var entries = [
             ShortcutEntry(
                 id: AppModel.homeID,
@@ -333,6 +334,13 @@ struct MenuPanel: View {
                 systemImage: "house",
                 tint: DS.brand,
                 badge: nil
+            ),
+            ShortcutEntry(
+                id: AppModel.agentID,
+                title: "Agent",
+                systemImage: "bubble.left.and.bubble.right",
+                tint: DS.toggle,
+                badge: runningAgentCount > 0 ? SidebarBadge(runningAgentCount == 1 ? "运行中" : "\(runningAgentCount) 运行中", color: DS.toggle) : nil
             ),
             ShortcutEntry(
                 id: AppModel.remindersID,

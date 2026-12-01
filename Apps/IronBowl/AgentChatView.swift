@@ -2,7 +2,7 @@ import AppKit
 import IronBowlKit
 import SwiftUI
 
-private enum HomeInputMode: String, CaseIterable {
+private enum AgentInputMode: String, CaseIterable {
     case chat
     case quickLog
 
@@ -21,13 +21,13 @@ private enum HomeInputMode: String, CaseIterable {
     }
 }
 
-/// 首页「今天」：T3 Code 风格可折叠多对话工作台，支持流式输出详情与功能卡片插入。
-struct HomeView: View {
+/// 「Agent」多轮对话工作台：T3 Code 风格可折叠多对话工作台，支持流式输出详情与功能卡片插入。
+struct AgentChatView: View {
     let app: AppModel
 
     @Environment(\.sidebarCollapsed) private var mainSidebarCollapsed
     @State private var input = ""
-    @State private var inputMode: HomeInputMode = .chat
+    @State private var inputMode: AgentInputMode = .chat
     @State private var pendingCards: [ChatCardAttachment] = []
     @State private var draftWorkspacePath = ""
     @State private var draftPermissionMode: ChatPermissionMode = .agent
@@ -234,7 +234,7 @@ struct HomeView: View {
                 .buttonStyle(.plain)
                 .help("点击重命名对话")
             } else {
-                Text("今天")
+                Text("Agent")
                     .font(DS.font(14.5, .semibold))
                     .foregroundStyle(DS.text)
             }
@@ -363,10 +363,12 @@ struct HomeView: View {
             VStack(spacing: 18) {
                 Spacer().frame(height: 36)
                 VStack(spacing: 8) {
-                    Text(greeting)
+                    Text("Agent 对话")
                         .font(DS.heroTitle)
                         .multilineTextAlignment(.center)
-                    DSSloganView(style: .hero)
+                    Text(greeting)
+                        .font(DS.caption)
+                        .foregroundStyle(DS.textSecondary)
                 }
 
                 Text("已绑定目录「\(activeWorkspaceName)」· \(activePermissionMode.displayName) · 支持多轮对话与执行详情")
@@ -470,7 +472,7 @@ struct HomeView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    ForEach(HomeInputMode.allCases, id: \.self) { mode in
+                    ForEach(AgentInputMode.allCases, id: \.self) { mode in
                         let selected = inputMode == mode
                         Button {
                             inputMode = mode

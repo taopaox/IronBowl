@@ -97,6 +97,7 @@ enum AppKeys {
 @Observable
 final class AppModel {
     static let homeID = "home"
+    static let agentID = "agent"
     static let remindersID = "reminders"
     /// 给 AppDelegate 用（程序坞点击重新打开窗口）。
     nonisolated(unsafe) static weak var shared: AppModel?
@@ -392,7 +393,53 @@ final class AppModel {
             let title = folderName.isEmpty ? "工作区对话" : "\(folderName) 对话"
             _ = chat.createThread(title: title, workspacePath: trimmed)
         }
-        open(plugin: Self.homeID)
+        open(plugin: Self.agentID)
+    }
+
+    func openAgentThread(_ threadID: String) {
+        chat.selectThread(threadID)
+        open(plugin: Self.agentID)
+    }
+
+    func openAgent(withPrompt prompt: String? = nil, startNewThread: Bool = false) {
+        if startNewThread {
+            chat.startNewDraft()
+        }
+        if let prompt {
+            let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                let targetThread = startNewThread ? nil : chat.selectedThread
+                let providerKind = targetThread?.providerKind ?? providers.defaultKind
+                let model = targetThread?.model ?? chat.preferredModel(for: providerKind)
+                let workspacePath = targetThread?.workspacePath ?? chat.defaultWorkspacePath
+                let permissionMode = targetThread?.permissionMode ?? .agent
+                if let matchedPlugin = enabledPlugins.first(where: { $0.canHandleChatIntent(text) }) {
+                    chat.runPluginIntentTurn(
+                        text,
+                        attachedCards: [],
+                        providerKind: providerKind,
+                        model: model,
+                        workspacePath: workspacePath,
+                        permissionMode: permissionMode,
+                        in: targetThread?.id
+                    ) { onProgress in
+                        await matchedPlugin.handleChatIntent(text, onProgress: onProgress)
+                            ?? ChatPluginExecutionResult(replyText: "未能处理该指令。", isError: true)
+                    }
+                } else {
+                    chat.sendMessage(
+                        text,
+                        attachedCards: [],
+                        providerKind: providerKind,
+                        model: model,
+                        workspacePath: workspacePath,
+                        permissionMode: permissionMode,
+                        in: targetThread?.id
+                    )
+                }
+            }
+        }
+        open(plugin: Self.agentID)
     }
 
     func closeWebSession(id: String) {

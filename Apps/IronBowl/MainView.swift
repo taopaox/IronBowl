@@ -88,6 +88,9 @@ struct MainView: View {
 
         let activeNativeID: String? = {
             guard selectedWebPlugin == nil else { return nil }
+            if app.selection == AppModel.agentID {
+                return AppModel.agentID
+            }
             if app.selection == AppModel.remindersID {
                 return AppModel.remindersID
             }
@@ -98,7 +101,7 @@ struct MainView: View {
         }()
 
         let validNativeIDs: Set<String> = {
-            var set: Set<String> = [AppModel.homeID, AppModel.remindersID]
+            var set: Set<String> = [AppModel.homeID, AppModel.agentID, AppModel.remindersID]
             for p in app.enabledPlugins where p.id != FeishuPlugin.pluginID && p.id != AIWebPlugin.pluginID {
                 set.insert(p.id)
             }
@@ -188,7 +191,10 @@ private struct NativePageDeck: NSViewRepresentable {
 
     private func makePageContent(for pageID: String) -> AnyView {
         if pageID == AppModel.homeID {
-            return AnyView(HomeView(app: app))
+            return AnyView(TodayView(app: app))
+        }
+        if pageID == AppModel.agentID {
+            return AnyView(AgentChatView(app: app))
         }
         if pageID == AppModel.remindersID {
             return AnyView(RemindersView(app: app))
@@ -196,7 +202,7 @@ private struct NativePageDeck: NSViewRepresentable {
         if let plugin = app.plugin(pageID) {
             return plugin.makeMainView()
         }
-        return AnyView(HomeView(app: app))
+        return AnyView(TodayView(app: app))
     }
 
     final class Coordinator {
@@ -397,9 +403,19 @@ struct Sidebar: View {
                 VStack(alignment: .leading, spacing: 2) {
                     let partitioned = SidebarPluginGrouping.partition(app.enabledPlugins)
                     let unreadCount = app.reminders.unreadCount
+                    let runningAgentCount = app.chat.runningThreadIDs.count
 
                     DSSidebarItem("今天", systemImage: "house", selected: app.selection == AppModel.homeID) {
                         app.select(AppModel.homeID)
+                    }
+                    DSSidebarItem(
+                        "Agent",
+                        systemImage: "bubble.left.and.bubble.right",
+                        selected: app.selection == AppModel.agentID,
+                        badge: runningAgentCount > 0 ? (runningAgentCount == 1 ? "运行中" : "\(runningAgentCount) 运行中") : nil,
+                        badgeColor: runningAgentCount > 0 ? DS.toggle : nil
+                    ) {
+                        app.select(AppModel.agentID)
                     }
                     DSSidebarItem(
                         "消息提醒",

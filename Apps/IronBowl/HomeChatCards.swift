@@ -1,7 +1,7 @@
 import IronBowlKit
 import SwiftUI
 
-/// 汇总首页「今天」可用的核心卡片与已启用插件卡片，并提供对话内活卡片渲染与选择器。
+/// 汇总工作台可用的核心卡片与已启用插件卡片，并提供对话内活卡片渲染与选择器。
 enum HomeCardCatalog {
     static func coreCards(for app: AppModel) -> [HomeCard] {
         let cal = app.workCalendar

@@ -48,7 +48,7 @@ public nonisolated enum WorkspaceSearchSource: String, Codable, Sendable, CaseIt
         case .annualReview: "report.annual"
         case .todo: "todo"
         case .scratchpad, .clipboard: "scratchpad"
-        case .chat: "home"
+        case .chat: "agent"
         }
     }
 }
@@ -342,7 +342,7 @@ public nonisolated enum WorkspaceSearchEngine {
                 }
             }
 
-            // 9. 首页 AI 对话消息
+            // 9. Agent 对话消息
             if existingTables.contains("chatMessage"), existingTables.contains("chatThread") {
                 let rows = try Row.fetchAll(
                     db,

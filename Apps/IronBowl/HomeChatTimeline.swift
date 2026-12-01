@@ -2,7 +2,7 @@ import AppKit
 import IronBowlKit
 import SwiftUI
 
-/// 首页「今天」主对话时间线：展示用户提问、实时功能卡片与带输出详情的助手回复。
+/// 「Agent」主对话时间线：展示用户提问、实时功能卡片与带输出详情的助手回复。
 struct HomeChatTimeline: View {
     let app: AppModel
     let messages: [ChatMessage]

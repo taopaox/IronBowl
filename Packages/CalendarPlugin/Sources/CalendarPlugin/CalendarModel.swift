@@ -236,7 +236,7 @@ public final class CalendarModel {
     /// 当前显示月份的 1 号。
     var month: Date
     var selected: Date
-    var weather: WeatherSnapshot?
+    public private(set) var weather: WeatherSnapshot?
     var weatherError: String?
     var isLoadingWeather = false
     /// 时钟：按是否开启「精确到秒」在整分钟和整秒之间动态切换，跨天后「今天」的刷新也靠它。

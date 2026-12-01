@@ -107,6 +107,10 @@ struct WorkspaceSearchTests {
         #expect(sources.contains(.dailyDraft))
         #expect(sources.contains(.weeklyReport))
         #expect(sources.contains(.annualReview))
+        #expect(WorkspaceSearchSource.chat.defaultPluginID == "agent")
+        if let chatHit = allGatewayHits.first(where: { $0.source == .chat }) {
+            #expect(chatHit.targetPluginID == "agent")
+        }
 
         // 多关键词 AND 过滤
         let multiToken = WorkspaceSearchEngine.search(database: db, query: "网关 压测", limit: 10)

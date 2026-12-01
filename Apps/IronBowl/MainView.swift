@@ -1513,7 +1513,7 @@ private struct ResourceMeterRow: View {
     }
 }
 
-/// 侧栏左下角紧凑行：今日下班倒计时、进度细线与快捷详情/加班弹窗入口。
+/// 侧栏左下角紧凑行：今日下班倒计时、钉钉打卡状态与打卡时间、进度细线及快捷详情/加班弹窗入口。
 private struct TodayStatusRow: View {
     let app: AppModel
     let isVisible: Bool
@@ -1529,32 +1529,79 @@ private struct TodayStatusRow: View {
         let hasSchedule = cal.hasActiveWorkSchedule(on: now)
         let end = cal.effectiveWorkEnd(on: now)
         let clockIn = cal.clockIn(on: now)
-        let hasClockOut = cal.clockOut(on: now) != nil
+        let clockOut = cal.clockOut(on: now)
         let isCountingDown = hasSchedule && end.map { $0 > now } == true
         let progress = isCountingDown ? (cal.workProgress(on: now) ?? 0) : 0
 
         Button {
             showPopover = true
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: statusIconName(hasSchedule: hasSchedule, isCountingDown: isCountingDown, ot: ot, hasClockIn: clockIn != nil))
-                    .font(DS.font(11))
-                    .foregroundStyle(statusIconColor(hasSchedule: hasSchedule, isCountingDown: isCountingDown, ot: ot, hasClockIn: clockIn != nil))
-                    .frame(width: DS.s(13))
+            Group {
+                if hasSchedule {
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        HStack(spacing: 5) {
+                            Image(systemName: statusIconName(hasSchedule: true, isCountingDown: isCountingDown, ot: ot, hasClockIn: clockIn != nil))
+                                .font(DS.font(11))
+                                .foregroundStyle(statusIconColor(hasSchedule: true, isCountingDown: isCountingDown, ot: ot, hasClockIn: clockIn != nil))
+                                .frame(width: DS.s(13))
 
-                Text(primaryText(cal: cal, info: info, hasSchedule: hasSchedule, end: end, clockIn: clockIn, hasClockOut: hasClockOut, now: now))
-                    .font(DS.font(11.5, .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(hasSchedule || clockIn != nil ? DS.text : DS.textSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                            Text(primaryText(info: info, hasSchedule: true, end: end, clockIn: clockIn, hasClockOut: clockOut != nil, now: now))
+                                .font(DS.font(11.5, .medium))
+                                .monospacedDigit()
+                                .foregroundStyle(DS.text)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
 
-                Spacer(minLength: 4)
+                            Spacer(minLength: 4)
 
-                trailingBadge(cal: cal, ot: ot, hasSchedule: hasSchedule, isCountingDown: isCountingDown, hasClockIn: clockIn != nil, hasClockOut: hasClockOut, now: now)
+                            if ot > 0 {
+                                overtimeBadge(ot)
+                            } else if isCountingDown {
+                                Text("\(Int((progress * 100).rounded()))%")
+                                    .font(DS.font(10.5, .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(DS.textTertiary)
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        HStack(spacing: 4) {
+                            clockInBadge(cal: cal, clockIn: clockIn, now: now)
+                            Spacer(minLength: 4)
+                            clockOutBadge(cal: cal, clockOut: clockOut, isCountingDown: isCountingDown, ot: ot, now: now)
+                        }
+                        .font(DS.font(10.5))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.top, 5)
+                    .padding(.bottom, 6)
+                } else {
+                    HStack(spacing: 5) {
+                        Image(systemName: statusIconName(hasSchedule: false, isCountingDown: false, ot: ot, hasClockIn: clockIn != nil))
+                            .font(DS.font(11))
+                            .foregroundStyle(statusIconColor(hasSchedule: false, isCountingDown: false, ot: ot, hasClockIn: clockIn != nil))
+                            .frame(width: DS.s(13))
+
+                        Text(primaryText(info: info, hasSchedule: false, end: end, clockIn: clockIn, hasClockOut: clockOut != nil, now: now))
+                            .font(DS.font(11.5, .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(clockIn != nil ? DS.text : DS.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+
+                        Spacer(minLength: 4)
+
+                        Text("记加班")
+                            .font(DS.font(10.5, .medium))
+                            .foregroundStyle(clockIn != nil ? Color.purple : DS.textTertiary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: DS.s(28))
+                }
             }
-            .padding(.horizontal, 8)
-            .frame(height: DS.s(28))
             .background(hovering ? DS.hover : .clear)
             .overlay(alignment: .bottom) {
                 if isCountingDown {
@@ -1621,7 +1668,6 @@ private struct TodayStatusRow: View {
     }
 
     private func primaryText(
-        cal: WorkCalendar,
         info: DayInfo,
         hasSchedule: Bool,
         end: Date?,
@@ -1641,44 +1687,71 @@ private struct TodayStatusRow: View {
         return info.name ?? "今天休息"
     }
 
+    private func overtimeBadge(_ ot: Double) -> some View {
+        Text("+\(WorkCalendar.hoursText(ot))h")
+            .font(DS.font(10, .medium))
+            .monospacedDigit()
+            .foregroundStyle(.purple)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(Color.purple.opacity(0.12), in: .capsule)
+            .overlay { Capsule().strokeBorder(Color.purple.opacity(0.35)) }
+            .lineLimit(1)
+    }
+
     @ViewBuilder
-    private func trailingBadge(
-        cal: WorkCalendar,
-        ot: Double,
-        hasSchedule: Bool,
-        isCountingDown: Bool,
-        hasClockIn: Bool,
-        hasClockOut: Bool,
-        now: Date
-    ) -> some View {
-        if ot > 0 {
-            Text("+\(WorkCalendar.hoursText(ot))h")
-                .font(DS.font(10, .medium))
-                .monospacedDigit()
-                .foregroundStyle(.purple)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1.5)
-                .background(Color.purple.opacity(0.12), in: .capsule)
-                .overlay { Capsule().strokeBorder(Color.purple.opacity(0.35)) }
-                .lineLimit(1)
-        } else if hasSchedule {
-            if isCountingDown && hasClockOut {
-                Text("已打卡")
-                    .font(DS.font(10.5, .medium))
+    private func clockInBadge(cal: WorkCalendar, clockIn: Date?, now: Date) -> some View {
+        if let clockIn {
+            HStack(spacing: 3) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(DS.font(9.5))
                     .foregroundStyle(DS.success)
-                    .lineLimit(1)
-            } else if let endText = cal.offWorkTimeText(on: now) {
-                Text(endText)
-                    .font(DS.font(11))
-                    .monospacedDigit()
+                Text("已打卡 \(WorkCalendar.hmText(clockIn))")
+                    .foregroundStyle(DS.textSecondary)
+            }
+        } else if cal.isDingTalkEnabled {
+            if cal.isSyncingAttendance {
+                Text("同步打卡中…")
                     .foregroundStyle(DS.textTertiary)
-                    .lineLimit(1)
+            } else if cal.attendanceIssue != nil {
+                HStack(spacing: 3) {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(DS.font(9.5))
+                        .foregroundStyle(DS.warning)
+                    Text("同步异常")
+                        .foregroundStyle(DS.warning)
+                }
+            } else {
+                HStack(spacing: 3) {
+                    Image(systemName: "circle.dashed")
+                        .font(DS.font(9.5))
+                        .foregroundStyle(DS.warning)
+                    Text("未打卡")
+                        .foregroundStyle(DS.warning)
+                }
             }
         } else {
-            Text("记加班")
-                .font(DS.font(10.5, .medium))
-                .foregroundStyle(hasClockIn ? Color.purple : DS.textTertiary)
-                .lineLimit(1)
+            Text("上班 \(cal.onWorkTimeText(on: now))")
+                .foregroundStyle(DS.textTertiary)
+        }
+    }
+
+    @ViewBuilder
+    private func clockOutBadge(cal: WorkCalendar, clockOut: Date?, isCountingDown: Bool, ot: Double, now: Date) -> some View {
+        if let clockOut {
+            HStack(spacing: 3) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(DS.font(9.5))
+                    .foregroundStyle(DS.success)
+                Text("下班 \(WorkCalendar.hmText(clockOut))")
+                    .foregroundStyle(DS.success)
+            }
+        } else if !isCountingDown && cal.isDingTalkEnabled {
+            Text("未打下班卡")
+                .foregroundStyle(DS.warning)
+        } else if let endText = cal.offWorkTimeText(on: now) {
+            Text("下班 \(endText)")
+                .foregroundStyle(ot > 0 ? Color.purple : DS.textTertiary)
         }
     }
 }
@@ -1696,8 +1769,8 @@ private struct TodayDetailPopover: View {
         let hasSchedule = cal.hasActiveWorkSchedule(on: now)
         let end = cal.effectiveWorkEnd(on: now)
         let clockIn = cal.clockIn(on: now)
+        let clockOut = cal.clockOut(on: now)
         let hasClockIn = clockIn != nil
-        let hasClockOut = cal.clockOut(on: now) != nil
 
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
@@ -1716,8 +1789,11 @@ private struct TodayDetailPopover: View {
 
                     if ot > 0 {
                         Tag("加班 +\(WorkCalendar.hoursText(ot))h", color: .purple)
-                    } else if hasClockIn {
+                    }
+                    if hasClockIn {
                         Tag("已打卡", color: DS.success)
+                    } else if cal.isDingTalkEnabled && hasSchedule {
+                        Tag(cal.attendanceIssue != nil ? "同步异常" : "未打卡", color: DS.warning)
                     }
 
                     if cal.isDingTalkEnabled {
@@ -1776,9 +1852,9 @@ private struct TodayDetailPopover: View {
                             .font(DS.font(11.5).monospacedDigit())
                             .foregroundStyle(DS.textSecondary)
                         Spacer(minLength: 4)
-                        if hasClockOut {
-                            Text("已下班打卡")
-                                .font(DS.font(11.5, .medium))
+                        if let clockOut {
+                            Text("已下班打卡 \(WorkCalendar.hmText(clockOut))")
+                                .font(DS.font(11.5, .medium).monospacedDigit())
                                 .foregroundStyle(DS.success)
                         } else if let endText = cal.offWorkTimeText(on: now) {
                             Text("下班 \(endText)")

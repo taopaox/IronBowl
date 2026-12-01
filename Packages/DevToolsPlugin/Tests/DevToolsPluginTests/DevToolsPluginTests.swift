@@ -184,3 +184,66 @@ import Testing
     #expect(largeDiff.first?.kind == .removed && largeDiff.first?.leftLineNumber == 1)
     #expect(largeDiff.last?.kind == .added && largeDiff.last?.rightLineNumber == 1300)
 }
+
+@Test func localServiceEnvProcessTreeStripANSIAndProjectDetector() throws {
+    // 1. parsedEnvironment 支持注释、export 前缀、等号与引号
+    let config = LocalServiceConfig(
+        name: "API",
+        workingDirectory: "/tmp/api",
+        command: "pnpm dev",
+        expectedPort: 3000,
+        envText: """
+        # database
+        PORT=3000
+        export NODE_ENV="development"
+        TOKEN='abc=123=='
+        EMPTY=
+        """
+    )
+    let env = config.parsedEnvironment()
+    #expect(env["PORT"] == "3000")
+    #expect(env["NODE_ENV"] == "development")
+    #expect(env["TOKEN"] == "abc=123==")
+    #expect(env["EMPTY"] == "")
+    #expect(env.count == 4)
+
+    // 2. descendantPIDs 按先子后父顺序返回后代进程，并拦截 PID <= 1 与自身
+    let psOutput = """
+      100   1
+      200 100
+      201 100
+      300 200
+      999   1
+    """
+    let tree = LocalServiceProcessTree.descendantPIDs(of: 100, psOutput: psOutput, selfPID: 999)
+    #expect(tree == [300, 200, 201, 100])
+    #expect(LocalServiceProcessTree.descendantPIDs(of: 1, psOutput: psOutput, selfPID: 999).isEmpty)
+    #expect(LocalServiceProcessTree.descendantPIDs(of: 999, psOutput: psOutput, selfPID: 999).isEmpty)
+
+    // 3. stripANSI 清除控制序列
+    let rawLog = "\u{1B}[32mVITE v5.0\u{1B}[0m ready in \u{1B}[1m120ms\u{1B}[0m"
+    #expect(LocalServiceProcessTree.stripANSI(rawLog) == "VITE v5.0 ready in 120ms")
+
+    // 4. LocalServiceDetector 自动识别 package.json + pnpm-lock.yaml 与端口推导
+    let tmpDir = FileManager.default.temporaryDirectory.appending(path: "devtools-svc-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let pkgJSON = """
+    {
+      "name": "web-app",
+      "scripts": {
+        "dev": "vite --port 5178",
+        "build": "vite build"
+      }
+    }
+    """
+    try pkgJSON.write(to: tmpDir.appending(path: "package.json"), atomically: true, encoding: .utf8)
+    try "".write(to: tmpDir.appending(path: "pnpm-lock.yaml"), atomically: true, encoding: .utf8)
+
+    let suggestions = LocalServiceDetector.detectSuggestions(in: tmpDir.path)
+    #expect(suggestions.count == 1)
+    #expect(suggestions[0].command == "pnpm dev")
+    #expect(suggestions[0].expectedPort == 5178)
+    #expect(suggestions[0].source == "package.json")
+}

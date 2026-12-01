@@ -7,6 +7,7 @@ import Observation
 public enum DevToolsKeys {
     public static let watchedPorts = SettingKey<[Int]>("devtools.watchedPorts", default: [3000, 5173, 8000, 8080, 8888])
     public static let devDirectories = SettingKey<[String]>("devtools.devDirectories", default: [])
+    public static let localServices = SettingKey<[LocalServiceConfig]>("devtools.localServices", default: [])
 }
 
 /// 本地 TCP 监听端口条目。

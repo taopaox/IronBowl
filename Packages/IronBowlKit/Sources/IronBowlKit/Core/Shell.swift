@@ -252,7 +252,7 @@ public enum Shell {
     nonisolated private static let pathCache = PathCache()
 
     /// 登录 shell 的 PATH，只取一次。
-    nonisolated static func loginShellPATH() async -> String? {
+    public nonisolated static func loginShellPATH() async -> String? {
         if let cached = pathCache.value { return cached }
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
         guard let r = try? await run(shell, ["-lc", "printf %s \"$PATH\""], timeout: 10,

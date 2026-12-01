@@ -5,17 +5,37 @@ import Observation
 import SwiftUI
 import ZentaoLogPlugin
 
+public nonisolated enum DevToolsTab: String, CaseIterable, Hashable, Sendable {
+    case services = "本地服务"
+    case ports = "端口管家"
+    case offline = "离线转换"
+}
+
+public nonisolated enum DevToolsOfflineSubTab: String, CaseIterable, Hashable, Sendable {
+    case timestamp = "时间戳"
+    case jwt = "JWT 解析"
+    case codec = "编解码与哈希"
+    case diff = "文本对比"
+}
+
 @Observable
 final class DevToolsModel {
     private static let workspaceExtraReposKey = SettingKey<[String]>("workspace.extraRepos", default: [])
 
     let context: PluginContext
+    var activeTab: DevToolsTab = .services
+    var activeOfflineTab: DevToolsOfflineSubTab = .timestamp
+
     var ports: [ListeningPortItem] = []
     var isScanningPorts = false
     var portQuery = ""
     var portGroupScope: PortGroupScope = .all
     var portStatusMessage: String?
     var portErrorMessage: String?
+
+    var selectedServiceID: String?
+    var editingServiceDraft: LocalServiceDraft?
+    @ObservationIgnored private(set) var serviceManager: LocalServiceManager!
 
     @ObservationIgnored private var cachedDevDirsKey: (gitRoot: String, extra: [String], custom: [String])?
     @ObservationIgnored private var cachedDevDirEntries: [DevDirectoryEntry] = []
@@ -24,8 +44,22 @@ final class DevToolsModel {
     @ObservationIgnored private var cachedFilteredPartitionKey: (ports: [ListeningPortItem], query: String, dirPaths: [String])?
     @ObservationIgnored private var cachedFilteredPartitionValue: PortPartition?
 
+    struct LocalServiceDraft: Identifiable, Equatable {
+        let id = UUID()
+        let existingID: String?
+        let name: String
+        let workingDirectory: String
+        let command: String
+        let expectedPortText: String
+        let envText: String
+    }
+
     init(context: PluginContext) {
         self.context = context
+        self.serviceManager = LocalServiceManager { [weak self] in
+            await self?.refreshPorts()
+        }
+        self.selectedServiceID = context.settings[DevToolsKeys.localServices].first?.id
     }
 
     var watchedPorts: [Int] {
@@ -36,6 +70,58 @@ final class DevToolsModel {
     var customDevDirectories: [String] {
         get { context.settings[DevToolsKeys.devDirectories] }
         set { context.settings[DevToolsKeys.devDirectories] = newValue }
+    }
+
+    var localServices: [LocalServiceConfig] {
+        get { context.settings[DevToolsKeys.localServices] }
+        set { context.settings[DevToolsKeys.localServices] = newValue }
+    }
+
+    var activeServiceCount: Int {
+        serviceManager.activeServiceCount(in: localServices)
+    }
+
+    func saveService(_ config: LocalServiceConfig) {
+        var list = localServices
+        if let idx = list.firstIndex(where: { $0.id == config.id }) {
+            list[idx] = config
+        } else {
+            list.append(config)
+        }
+        localServices = list
+        selectedServiceID = config.id
+    }
+
+    func deleteService(id: String) async {
+        await serviceManager.stop(serviceID: id)
+        localServices = localServices.filter { $0.id != id }
+        if selectedServiceID == id {
+            selectedServiceID = localServices.first?.id
+        }
+    }
+
+    func portOccupant(for service: LocalServiceConfig) -> ListeningPortItem? {
+        guard let expected = service.expectedPort else { return nil }
+        return ports.first { $0.port == expected }
+    }
+
+    func openCreateServiceFromPort(_ entry: GroupedListeningPort) {
+        let item = entry.item
+        let dir: String = {
+            if let matched = entry.directoryMatch?.matchedDirectory, !matched.isEmpty { return matched }
+            if !item.workingDirectory.isEmpty, item.workingDirectory != "/" { return item.workingDirectory }
+            return effectiveDevDirectoryPaths.first ?? ""
+        }()
+        let baseName = entry.directoryMatch?.projectLabel.split(separator: "/").last.map(String.init)
+            ?? item.processName
+        editingServiceDraft = LocalServiceDraft(
+            existingID: nil,
+            name: "\(baseName) (:\(item.port))",
+            workingDirectory: dir,
+            command: item.commandLine,
+            expectedPortText: "\(item.port)",
+            envText: ""
+        )
     }
 
     var effectiveDevDirectoryEntries: [DevDirectoryEntry] {
@@ -225,6 +311,7 @@ public final class DevToolsPlugin: IronBowlPlugin {
     }
 
     public func stop() {
+        model?.serviceManager.stopAllServicesSync()
         model = nil
     }
 
@@ -245,6 +332,10 @@ public final class DevToolsPlugin: IronBowlPlugin {
     public var menuBarItems: [MenuBarItem] {
         guard let model else { return [] }
         return [
+            MenuBarItem(id: "devtools.services", title: "运行中的本地服务") {
+                let count = model.activeServiceCount
+                return count > 0 ? "服务 \(count)" : nil
+            },
             MenuBarItem(id: "devtools.ports", title: "关注端口活跃数") {
                 let count = model.activeWatchedCount
                 return count > 0 ? "端口 \(count)" : nil
@@ -255,11 +346,66 @@ public final class DevToolsPlugin: IronBowlPlugin {
     public var quickActions: [QuickAction] {
         guard let model else { return [] }
         return [
+            QuickAction(id: "devtools.services", title: "本地服务", systemImage: "play.square.stack") {
+                model.activeTab = .services
+                model.context.openPlugin(Self.pluginID)
+            },
             QuickAction(id: "devtools.ports", title: "查看本地端口", systemImage: "network") {
+                model.activeTab = .ports
                 model.context.openPlugin(Self.pluginID)
                 Task { await model.refreshPorts() }
             },
         ]
+    }
+
+    public var paletteCommands: [PaletteCommand] {
+        guard let model else { return [] }
+        var cmds: [PaletteCommand] = [
+            PaletteCommand(
+                id: "devtools.tab.services",
+                title: "打开本地服务面板",
+                subtitle: "一键启停开发服务与查看实时日志",
+                keywords: ["service", "dev", "server", "服务", "启动"],
+                systemImage: "play.square.stack"
+            ) {
+                model.activeTab = .services
+                model.context.openPlugin(Self.pluginID)
+            },
+            PaletteCommand(
+                id: "devtools.tab.ports",
+                title: "打开端口管家",
+                subtitle: "扫描本机监听端口并清理冲突进程",
+                keywords: ["port", "lsof", "kill", "端口"],
+                systemImage: "network"
+            ) {
+                model.activeTab = .ports
+                model.context.openPlugin(Self.pluginID)
+                Task { await model.refreshPorts() }
+            },
+        ]
+        for svc in model.localServices.prefix(8) {
+            let isActive = model.serviceManager.runtime(for: svc.id).status.isActive
+            cmds.append(PaletteCommand(
+                id: "devtools.service.toggle.\(svc.id)",
+                title: "\(isActive ? "停止" : "启动")服务：\(svc.name)",
+                subtitle: svc.command,
+                keywords: ["service", "服务", svc.name],
+                systemImage: isActive ? "stop.circle" : "play.circle",
+                badge: isActive ? "运行中" : "已停止"
+            ) {
+                model.activeTab = .services
+                model.selectedServiceID = svc.id
+                model.context.openPlugin(Self.pluginID)
+                Task {
+                    if isActive {
+                        await model.serviceManager.stop(serviceID: svc.id)
+                    } else {
+                        await model.serviceManager.start(svc)
+                    }
+                }
+            })
+        }
+        return cmds
     }
 
     public var homeCards: [HomeCard] {
@@ -267,18 +413,19 @@ public final class DevToolsPlugin: IronBowlPlugin {
         return [
             HomeCard(
                 id: "devtools.ports",
-                label: "监听端口",
-                value: { "\(model.ports.count) 个" },
+                label: "本地服务与端口",
+                value: {
+                    let active = model.activeServiceCount
+                    return active > 0 ? "\(active) 运行中" : "\(model.ports.count) 端口"
+                },
                 detail: {
+                    let configured = model.localServices.count
                     let devCount = model.allPartition.devDirectoryItems.count
+                    if configured > 0 {
+                        return "已配服务 \(configured) 个 · 开发端口 \(devCount) 个"
+                    }
                     let watched = model.activeWatchedCount
-                    if devCount > 0 && watched > 0 {
-                        return "开发目录 \(devCount) 个 · 常用端口 \(watched) 个"
-                    }
-                    if devCount > 0 {
-                        return "我的开发目录 \(devCount) 个监听中"
-                    }
-                    return watched > 0 ? "含常用开发端口 \(watched) 个" : "本地 TCP 监听 & 离线工具"
+                    return watched > 0 ? "常用端口 \(watched) 个监听中" : "本地服务启停 & TCP 端口管家"
                 },
                 action: {
                     model.context.openPlugin(Self.pluginID)

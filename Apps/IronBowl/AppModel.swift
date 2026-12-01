@@ -574,6 +574,8 @@ final class AppModel {
             .rose
         case "calendar.nextMeeting":
             .amber
+        case "devtools.services":
+            .green
         case "calendar.weather", "devtools.ports":
             .sky
         case "zentao.commits", "calendar.date", "calendar.lunar":
@@ -666,5 +668,12 @@ final class AppModel {
         }
         syncPlugins()
         pageDeckResetToken &+= 1
+    }
+
+    func stopAllPlugins() {
+        for p in plugins where started.contains(p.id) {
+            p.stop()
+            started.remove(p.id)
+        }
     }
 }

@@ -728,6 +728,19 @@ struct ScratchpadMainView: View {
                     }
                     .buttonStyle(.dsSecondary)
 
+                    if isCurlCommand(item.content) {
+                        Button {
+                            NotificationCenter.default.post(
+                                name: .ironBowlReplayCurlInDevTools,
+                                object: item.content
+                            )
+                            context.openPlugin("devtools")
+                        } label: {
+                            Label("重放 cURL", systemImage: "paperplane")
+                        }
+                        .buttonStyle(.dsSecondary)
+                    }
+
                     Button {
                         clipboardStore.delete(id: item.id)
                         selectedClipboardID = clipboardStore.historyItems.first?.id
@@ -916,5 +929,10 @@ struct ScratchpadMainView: View {
         if let created = clipboardStore.saveSnippet(title: "新建常用片段", content: "# 在此输入常用命令或模板\n") {
             selectSnippet(created)
         }
+    }
+
+    private func isCurlCommand(_ text: String) -> Bool {
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasPrefix("curl ") || lower.hasPrefix("$ curl ")
     }
 }

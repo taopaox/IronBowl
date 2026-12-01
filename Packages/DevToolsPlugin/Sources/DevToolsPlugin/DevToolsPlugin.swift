@@ -8,6 +8,7 @@ import ZentaoLogPlugin
 public nonisolated enum DevToolsTab: String, CaseIterable, Hashable, Sendable {
     case services = "本地服务"
     case ports = "端口管家"
+    case http = "HTTP / cURL"
     case offline = "离线转换"
 }
 
@@ -37,6 +38,15 @@ final class DevToolsModel {
     var editingServiceDraft: LocalServiceDraft?
     @ObservationIgnored private(set) var serviceManager: LocalServiceManager!
 
+    var httpRequest = HTTPReplayRequest(method: .get, urlString: "https://httpbin.org/get")
+    var httpResponse: HTTPReplayResponse?
+    var previousHTTPResponse: HTTPReplayResponse?
+    var isSendingHTTP = false
+    var httpStatusMessage: String?
+    var httpErrorMessage: String?
+
+    @ObservationIgnored nonisolated(unsafe) private var replayCurlObserver: NSObjectProtocol?
+
     @ObservationIgnored private var cachedDevDirsKey: (gitRoot: String, extra: [String], custom: [String])?
     @ObservationIgnored private var cachedDevDirEntries: [DevDirectoryEntry] = []
     @ObservationIgnored private var cachedAllPartitionKey: (ports: [ListeningPortItem], dirPaths: [String])?
@@ -60,6 +70,23 @@ final class DevToolsModel {
             await self?.refreshPorts()
         }
         self.selectedServiceID = context.settings[DevToolsKeys.localServices].first?.id
+        self.replayCurlObserver = NotificationCenter.default.addObserver(
+            forName: .ironBowlReplayCurlInDevTools,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let curlText = note.object as? String else { return }
+            MainActor.assumeIsolated {
+                self?.activeTab = .http
+                self?.importCurl(curlText)
+            }
+        }
+    }
+
+    deinit {
+        if let replayCurlObserver {
+            NotificationCenter.default.removeObserver(replayCurlObserver)
+        }
     }
 
     var watchedPorts: [Int] {
@@ -75,6 +102,111 @@ final class DevToolsModel {
     var localServices: [LocalServiceConfig] {
         get { context.settings[DevToolsKeys.localServices] }
         set { context.settings[DevToolsKeys.localServices] = newValue }
+    }
+
+    var httpSavedRequests: [HTTPReplayRequest] {
+        get { context.settings[DevToolsKeys.httpSavedRequests] }
+        set { context.settings[DevToolsKeys.httpSavedRequests] = newValue }
+    }
+
+    var httpRecentHistory: [HTTPReplayHistoryItem] {
+        get { context.settings[DevToolsKeys.httpRecentHistory] }
+        set { context.settings[DevToolsKeys.httpRecentHistory] = newValue }
+    }
+
+    var httpEnvVariables: [HTTPEnvVariable] {
+        get { context.settings[DevToolsKeys.httpEnvVariables] }
+        set { context.settings[DevToolsKeys.httpEnvVariables] = newValue }
+    }
+
+    var bearerTokenInRequest: String? {
+        for header in httpRequest.headers where header.isEnabled {
+            if header.name.caseInsensitiveCompare("Authorization") == .orderedSame {
+                let resolved = HTTPReplayEngine.resolveVariables(in: header.value, variables: httpEnvVariables)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if resolved.lowercased().hasPrefix("bearer ") {
+                    let token = String(resolved.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !token.isEmpty { return token }
+                }
+            }
+        }
+        return nil
+    }
+
+    func importCurl(_ raw: String) {
+        httpErrorMessage = nil
+        httpStatusMessage = nil
+        switch CurlParser.parse(raw) {
+        case .success(let parsed):
+            httpRequest = parsed
+            httpStatusMessage = "已成功从 cURL 导入 \(parsed.method.rawValue) 请求（\(parsed.headers.count) 个请求头）"
+        case .failure(let err):
+            httpErrorMessage = err.localizedDescription
+        }
+    }
+
+    func saveCurrentHTTPRequest(name: String) {
+        var copy = httpRequest
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        copy.name = cleanName.isEmpty ? copy.displayName : cleanName
+        copy.updatedAt = Date()
+        var list = httpSavedRequests
+        if let idx = list.firstIndex(where: { $0.id == copy.id }) {
+            list[idx] = copy
+        } else {
+            list.insert(copy, at: 0)
+        }
+        httpSavedRequests = list
+        httpRequest = copy
+        httpStatusMessage = "已收藏请求「\(copy.displayName)」"
+    }
+
+    func deleteSavedHTTPRequest(id: String) {
+        httpSavedRequests = httpSavedRequests.filter { $0.id != id }
+    }
+
+    func sendHTTPRequest() async {
+        guard !isSendingHTTP else { return }
+        isSendingHTTP = true
+        httpErrorMessage = nil
+        httpStatusMessage = nil
+        defer { isSendingHTTP = false }
+
+        let snapshot = httpRequest
+        do {
+            let response = try await HTTPReplayEngine.send(snapshot, variables: httpEnvVariables)
+            if let current = httpResponse {
+                previousHTTPResponse = current
+            }
+            httpResponse = response
+            var history = httpRecentHistory
+            history.insert(
+                HTTPReplayHistoryItem(
+                    request: snapshot,
+                    statusCode: response.statusCode,
+                    durationMs: response.durationMs
+                ),
+                at: 0
+            )
+            if history.count > 30 {
+                history = Array(history.prefix(30))
+            }
+            httpRecentHistory = history
+        } catch {
+            httpErrorMessage = error.localizedDescription
+            var history = httpRecentHistory
+            history.insert(
+                HTTPReplayHistoryItem(
+                    request: snapshot,
+                    errorMessage: error.localizedDescription
+                ),
+                at: 0
+            )
+            if history.count > 30 {
+                history = Array(history.prefix(30))
+            }
+            httpRecentHistory = history
+        }
     }
 
     var activeServiceCount: Int {
@@ -381,6 +513,16 @@ public final class DevToolsPlugin: IronBowlPlugin {
                 model.activeTab = .ports
                 model.context.openPlugin(Self.pluginID)
                 Task { await model.refreshPorts() }
+            },
+            PaletteCommand(
+                id: "devtools.tab.http",
+                title: "打开 HTTP / cURL 重放",
+                subtitle: "导入 cURL 重放请求、管理环境变量与对比响应",
+                keywords: ["http", "curl", "api", "postman", "接口"],
+                systemImage: "paperplane"
+            ) {
+                model.activeTab = .http
+                model.context.openPlugin(Self.pluginID)
             },
         ]
         for svc in model.localServices.prefix(8) {

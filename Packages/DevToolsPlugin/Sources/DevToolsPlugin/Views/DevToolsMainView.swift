@@ -73,7 +73,7 @@ struct DevToolsMainView: View {
                     }
                     .buttonStyle(.dsPrimary)
                     .disabled(model.isScanningPorts)
-                case .offline:
+                case .http, .offline:
                     EmptyView()
                 }
             }
@@ -93,6 +93,22 @@ struct DevToolsMainView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .background(DS.canvas)
+            case .http:
+                HTTPReplayView(
+                    model: model,
+                    onSendToDiff: { left, right, prettyJSON in
+                        diffLeft = left
+                        diffRight = right
+                        diffPrettyJSON = prettyJSON
+                        model.activeOfflineTab = .diff
+                        model.activeTab = .offline
+                    },
+                    onSendToJWT: { token in
+                        jwtInput = token
+                        model.activeOfflineTab = .jwt
+                        model.activeTab = .offline
+                    }
+                )
             case .offline:
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {

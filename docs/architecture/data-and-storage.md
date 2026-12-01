@@ -112,4 +112,4 @@ IronBowl 主工作台与独立版万年历共用同一个本地 SQLite 数据库
 | `AIWebKeys` | `aiweb.apps` / `aiweb.activeAppID` | `nil` / `nil` | AI 目录应用列表与当前选中 AI |
 | `ClipboardKeys` | `clipboard.enabled` / `clipboard.maxCount` | `true` / `200` | 剪贴板历史监听开关与非片段历史保留条数上限 |
 | `WorkspaceKeys` | `workspace.*` | 见 [代码仓库文档](../plugins/workspace.md) | 默认外部编辑器/终端、收藏置顶仓库与额外纳管仓库路径 |
-| `DevToolsKeys` | `devtools.watchedPorts` / `devtools.devDirectories` / `devtools.localServices` | `[3000, 5173, 8000, 8080, 8888]` / `[]` / `[]` | 端口管家关注端口、自定义开发目录与本地服务启动配置 |
+| `DevToolsKeys` | `devtools.watchedPorts` / `devtools.devDirectories` / `devtools.localServices` / `devtools.http*` | `[3000, 5173, 8000, 8080, 8888]` / `[]` | 端口管家关注端口、自定义开发目录、本地服务启动配置与 HTTP 收藏/历史/环境变量 |

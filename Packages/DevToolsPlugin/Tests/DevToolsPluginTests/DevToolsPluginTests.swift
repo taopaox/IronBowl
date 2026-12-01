@@ -247,3 +247,52 @@ import Testing
     #expect(suggestions[0].expectedPort == 5178)
     #expect(suggestions[0].source == "package.json")
 }
+
+@Test func curlParserAndVariableSubstitutionHandleRealWorldCommands() throws {
+    // 1. Chrome DevTools 多行续行 + $'...' + -H + --data-raw + -b + -k
+    let chromeCurl = """
+    curl 'https://api.example.com/v1/orders' \\
+      -H 'Authorization: Bearer {{token}}' \\
+      -H 'Content-Type: application/json' \\
+      -b 'sid=xyz; theme=light' \\
+      --data-raw $'{"note":"line1\\nline2","amount":99}' \\
+      -k --compressed
+    """
+    let parsed = try CurlParser.parse(chromeCurl).get()
+    #expect(parsed.method == .post)
+    #expect(parsed.urlString == "https://api.example.com/v1/orders")
+    #expect(parsed.allowInsecureTLS)
+    #expect(parsed.body == "{\"note\":\"line1\nline2\",\"amount\":99}")
+    #expect(parsed.headers.first { $0.name == "Authorization" }?.value == "Bearer {{token}}")
+    #expect(parsed.headers.first { $0.name == "Cookie" }?.value == "sid=xyz; theme=light")
+
+    // 2. -G 将 -d 拼接为 GET Query 参数
+    let getCurl = #"curl -G "https://api.example.com/search" -d "q=iron" -d "page=2""#
+    let getParsed = try CurlParser.parse(getCurl).get()
+    #expect(getParsed.method == .get)
+    #expect(getParsed.urlString == "https://api.example.com/search?q=iron&page=2")
+    #expect(getParsed.body.isEmpty)
+
+    // 3. --json 自动补充 Content-Type 与 Accept
+    let jsonCurl = #"curl --json '{"ok":true}' https://api.example.com/ping"#
+    let jsonParsed = try CurlParser.parse(jsonCurl).get()
+    #expect(jsonParsed.method == .post)
+    #expect(jsonParsed.headers.contains { $0.name == "Content-Type" && $0.value == "application/json" })
+    #expect(jsonParsed.headers.contains { $0.name == "Accept" && $0.value == "application/json" })
+
+    // 4. 格式化导出与往返解析一致
+    let formatted = CurlParser.format(parsed)
+    let reparsed = try CurlParser.parse(formatted).get()
+    #expect(reparsed.method == parsed.method)
+    #expect(reparsed.urlString == parsed.urlString)
+    #expect(reparsed.body == parsed.body)
+    #expect(reparsed.allowInsecureTLS == parsed.allowInsecureTLS)
+
+    // 5. 环境变量替换尊重开关且保留未定义变量
+    let vars = [
+        HTTPEnvVariable(key: "token", value: "secret-123", isEnabled: true),
+        HTTPEnvVariable(key: "disabled", value: "nope", isEnabled: false),
+    ]
+    let resolved = HTTPReplayEngine.resolveVariables(in: "Bearer {{token}} / {{disabled}} / {{missing}}", variables: vars)
+    #expect(resolved == "Bearer secret-123 / {{disabled}} / {{missing}}")
+}

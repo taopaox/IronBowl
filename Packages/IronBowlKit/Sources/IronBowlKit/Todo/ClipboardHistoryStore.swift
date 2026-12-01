@@ -10,6 +10,11 @@ public enum ClipboardKeys {
     public static let maxHistoryCount = SettingKey<Int>("clipboard.maxCount", default: 200)
 }
 
+public extension Notification.Name {
+    /// 从剪贴板历史或外部模块向研发工具箱发送 cURL 文本以直接导入重放。
+    static let ironBowlReplayCurlInDevTools = Notification.Name("com.taopaox.ironbowl.devtools.replayCurl")
+}
+
 /// 剪贴板文本内容分类。
 public nonisolated enum ClipboardContentKind: String, Codable, Sendable, CaseIterable, Identifiable {
     case text

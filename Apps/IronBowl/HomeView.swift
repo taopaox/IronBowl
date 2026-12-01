@@ -363,7 +363,9 @@ struct HomeView: View {
             VStack(spacing: 18) {
                 Spacer().frame(height: 36)
                 VStack(spacing: 8) {
-                    Text(greeting).font(DS.heroTitle)
+                    Text(greeting)
+                        .font(DS.heroTitle)
+                        .multilineTextAlignment(.center)
                     DSSloganView(style: .hero)
                 }
 
@@ -429,14 +431,7 @@ struct HomeView: View {
     }
 
     private var greeting: String {
-        let h = Calendar.current.component(.hour, from: Date())
-        let part = switch h {
-        case 5..<11: "早上好"
-        case 11..<13: "中午好"
-        case 13..<18: "下午好"
-        default: "晚上好"
-        }
-        return "饭碗，\(part)"
+        app.userProfile.greeting()
     }
 
     // MARK: - 底部输入框

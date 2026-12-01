@@ -140,6 +140,50 @@ import Testing
     #expect(FileManager.default.fileExists(atPath: avatarsDir.appending(path: existingFilename).path))
 }
 
+@MainActor
+@Test func userProfileGreetingUsesDisplayNameAndTimeOfDay() throws {
+    let tempDir = FileManager.default.temporaryDirectory.appending(path: "user-profile-test-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(secondsFromGMT: 8 * 3600))
+
+    func makeDate(hour: Int, minute: Int) throws -> Date {
+        let components = DateComponents(year: 2026, month: 12, day: 1, hour: hour, minute: minute)
+        return try #require(calendar.date(from: components))
+    }
+
+    let db = try AppDatabase(url: tempDir.appending(path: "db.sqlite"), migrations: [])
+    let settings = SettingsStore(database: db)
+    let store = UserProfileStore(
+        settings: settings,
+        avatarsDirectory: tempDir.appending(path: "avatars"),
+        systemNameProvider: { "系统用户" }
+    )
+
+    store.displayName = "  王小明  "
+    #expect(try store.greeting(for: makeDate(hour: 5, minute: 0), calendar: calendar) == "王小明，早上好")
+    #expect(try store.greeting(for: makeDate(hour: 10, minute: 59), calendar: calendar) == "王小明，早上好")
+    #expect(try store.greeting(for: makeDate(hour: 11, minute: 0), calendar: calendar) == "王小明，中午好")
+    #expect(try store.greeting(for: makeDate(hour: 12, minute: 59), calendar: calendar) == "王小明，中午好")
+    #expect(try store.greeting(for: makeDate(hour: 13, minute: 0), calendar: calendar) == "王小明，下午好")
+    #expect(try store.greeting(for: makeDate(hour: 17, minute: 59), calendar: calendar) == "王小明，下午好")
+    #expect(try store.greeting(for: makeDate(hour: 18, minute: 0), calendar: calendar) == "王小明，晚上好")
+    #expect(try store.greeting(for: makeDate(hour: 0, minute: 0), calendar: calendar) == "王小明，晚上好")
+    #expect(try store.greeting(for: makeDate(hour: 4, minute: 59), calendar: calendar) == "王小明，晚上好")
+
+    store.update(displayName: "   ", slogan: "")
+    #expect(try store.greeting(for: makeDate(hour: 15, minute: 0), calendar: calendar) == "系统用户，下午好")
+
+    let emptyFallbackStore = UserProfileStore(
+        settings: settings,
+        avatarsDirectory: tempDir.appending(path: "avatars"),
+        systemNameProvider: { "   " }
+    )
+    #expect(try emptyFallbackStore.greeting(for: makeDate(hour: 15, minute: 0), calendar: calendar) == "我，下午好")
+}
+
 private func makeSamplePNGData(width: Int, height: Int, color: NSColor) throws -> Data {
     guard let rep = NSBitmapImageRep(
         bitmapDataPlanes: nil,

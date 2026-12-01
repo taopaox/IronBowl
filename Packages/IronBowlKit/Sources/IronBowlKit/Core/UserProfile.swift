@@ -75,6 +75,17 @@ public final class UserProfileStore {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    public func greeting(for date: Date = Date(), calendar: Calendar = .current) -> String {
+        let hour = calendar.component(.hour, from: date)
+        let part = switch hour {
+        case 5..<11: "早上好"
+        case 11..<13: "中午好"
+        case 13..<18: "下午好"
+        default: "晚上好"
+        }
+        return "\(effectiveDisplayName)，\(part)"
+    }
+
     public func update(displayName: String, slogan: String) {
         settings[UserProfileKeys.displayName] = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         settings[UserProfileKeys.slogan] = slogan.trimmingCharacters(in: .whitespacesAndNewlines)

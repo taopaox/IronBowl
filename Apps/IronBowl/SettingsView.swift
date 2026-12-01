@@ -116,7 +116,7 @@ struct GeneralSettings: View {
     var body: some View {
         let s = app.settings
         let profile = app.userProfile
-        DSSection("个人资料", footer: "显示在主窗口左下角；也可以直接点击左下角头像或姓名快速编辑。") {
+        DSSection("个人资料", footer: "显示在主窗口左下角与「今天」页问候语中；也可以直接点击左下角头像或姓名快速编辑。") {
             DSRow("头像 / Logo", description: profile.hasCustomAvatar ? "已使用自定义图片" : "默认使用应用图标") {
                 HStack(spacing: 8) {
                     UserProfileAvatarView(image: profile.avatarImage, size: DS.s(30))

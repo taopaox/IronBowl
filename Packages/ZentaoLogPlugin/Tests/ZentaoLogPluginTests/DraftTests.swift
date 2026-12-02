@@ -212,20 +212,23 @@ import Testing
     ]
     let parsedList = ZentaoClient.parseEfforts(listObj)
     #expect(parsedList?.count == 2)
+    #expect(parsedList?[0].id == 30895)
     #expect(parsedList?[0].taskID == 6802)
     #expect(parsedList?[0].objectType == "task")
+    #expect(parsedList?[0].objectID == 6802)
     #expect(parsedList?[0].objectTitle == "全栈开发")
     #expect(parsedList?[0].projectID == 566)
     #expect(parsedList?[0].work == "安卓端开发")
     #expect(parsedList?[0].date == "2026-11-24")
+    #expect(parsedList?[1].id == 30896)
     #expect(parsedList?[1].taskID == 0)
     #expect(parsedList?[1].objectType == "bug")
+    #expect(parsedList?[1].objectID == 999)
     #expect(parsedList?[1].objectTitle == "登录异常")
 
     let dictObj: [String: Any] = [
         "efforts": [
             "30816": [
-                "id": "30816",
                 "objectType": "task",
                 "objectID": "6802",
                 "project": "566",
@@ -240,10 +243,65 @@ import Testing
     ]
     let parsedDict = ZentaoClient.parseEfforts(dictObj, fallbackTaskID: 6802)
     #expect(parsedDict?.count == 1)
+    #expect(parsedDict?[0].id == 30816)
     #expect(parsedDict?[0].taskID == 6802)
     #expect(parsedDict?[0].consumed == 8)
 
     #expect(ZentaoClient.parseEfforts(["estimates": []]) == nil)
+
+    let detailObj: [String: Any] = [
+        "effort": [
+            "id": "31041",
+            "objectType": "task",
+            "objectID": "6593",
+            "project": "456",
+            "account": "shenkun",
+            "work": "  修改后的工时内容 ",
+            "date": "2026-12-01 00:00:00",
+            "left": "981.5",
+            "consumed": "7.5",
+            "deleted": "0",
+        ]
+    ]
+    let detail = ZentaoClient.parseEffortDetail(detailObj)
+    #expect(detail?.id == 31041)
+    #expect(detail?.taskID == 6593)
+    #expect(detail?.objectID == 6593)
+    #expect(detail?.consumed == 7.5)
+    #expect(detail?.left == 981.5)
+    #expect(detail?.work == "修改后的工时内容")
+}
+
+@Test func buildsEffortEditFormPreservingExistingMetadata() {
+    let existing: [String: Any] = [
+        "objectType": "task",
+        "objectID": "6593",
+        "project": "456",
+        "execution": "789",
+        "product": ",,",
+        "begin": "09:00",
+        "end": "-1",
+    ]
+    let form = ZentaoClient.buildEffortEditForm(
+        existing: existing,
+        objectType: "task",
+        objectID: 100,
+        date: "2026-12-01",
+        consumed: 6.5,
+        left: 10,
+        work: "更新内容"
+    )
+    #expect(form["date"] == "2026-12-01")
+    #expect(form["consumed"] == "6.5")
+    #expect(form["left"] == "10")
+    #expect(form["work"] == "更新内容")
+    #expect(form["objectType"] == "task")
+    #expect(form["objectID"] == "6593")
+    #expect(form["project"] == "456")
+    #expect(form["execution"] == "789")
+    #expect(form["product"] == ",,")
+    #expect(form["begin"] == "09:00")
+    #expect(form["end"] == nil)
 }
 
 @Test func mergeRecordedPreservesTitleAndNonTaskEntries() {
@@ -740,4 +798,118 @@ import Testing
     #expect(context.todos.items.count == 1)
     #expect(context.todos.items[0].zentaoObjectType == "bug")
     #expect(context.todos.items[0].zentaoObjectID == 881)
+}
+
+@MainActor @Test func logStoreUpdatesAndDeletesSubmissions() throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "zentaolog-sub-edit-\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let db = try AppDatabase(url: url, migrations: LogMigrations.all)
+    let store = LogStore(db: db)
+
+    let id = try #require(store.add(Submission(
+        id: nil,
+        date: "2026-12-02",
+        taskID: 101,
+        hours: 4,
+        left: 6,
+        work: "初版日志",
+        isOvertime: false,
+        submittedAt: Date()
+    )))
+
+    #expect(store.updateSubmission(id: id, hours: 5.5, left: 4.5, work: "修订后日志", isOvertime: true))
+    let updated = store.submissions(on: "2026-12-02")
+    #expect(updated.count == 1)
+    #expect(updated[0].id == id)
+    #expect(updated[0].hours == 5.5)
+    #expect(updated[0].left == 4.5)
+    #expect(updated[0].work == "修订后日志")
+    #expect(updated[0].isOvertime)
+
+    #expect(store.deleteSubmission(id: id))
+    #expect(store.submissions(on: "2026-12-02").isEmpty)
+}
+
+@MainActor @Test func logModelUpdatesAndDeletesRecordedEntriesWithHighlightMigration() async throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "zentaolog-recorded-edit-\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: url) }
+
+    func makeContext() throws -> PluginContext {
+        let db = try AppDatabase(url: url, migrations: LogMigrations.all)
+        let settings = SettingsStore(database: db)
+        settings[LogKeys.scanMode] = .manualOnly
+        return PluginContext(
+            database: db,
+            settings: settings,
+            reminders: ReminderCenter(),
+            workCalendar: WorkCalendar(database: db, settings: settings),
+            providers: AIProviderStore(settings: settings),
+            webSessions: WebSessionManager(settings: settings),
+            openPlugin: { _ in },
+            openSettings: { _ in }
+        )
+    }
+
+    let ctx = try makeContext()
+    let store = LogStore(db: ctx.database)
+    let today = Calendar.current.startOfDay(for: Date())
+    let todayDS = WorkCalendar.dayString(today)
+
+    store.add(Submission(
+        id: nil,
+        date: todayDS,
+        taskID: 205,
+        hours: 6,
+        left: 4,
+        work: "1. 完成首页改造",
+        isOvertime: false,
+        submittedAt: Date()
+    ))
+
+    let model = LogModel(context: ctx)
+    model.lastScan = Date()
+    let original = try #require(model.recordedDrafts.first)
+
+    JournalHighlight.toggle(date: todayDS, work: original.work, in: ctx.settings)
+    #expect(JournalHighlight.isHighlighted(date: todayDS, work: "1. 完成首页改造", in: ctx.settings))
+
+    // 非法输入校验
+    let emptyErr = await model.updateRecordedEntry(original, forDateString: todayDS, hours: 6, left: 4, work: "   ", isOvertime: false)
+    #expect(emptyErr != nil)
+    let zeroHoursErr = await model.updateRecordedEntry(original, forDateString: todayDS, hours: 0, left: 4, work: "内容", isOvertime: false)
+    #expect(zeroHoursErr != nil)
+
+    // 正常修改：保持 entry.id，更新数据库并迁移荧光笔标记
+    let err = await model.updateRecordedEntry(
+        original,
+        forDateString: todayDS,
+        hours: 7.5,
+        left: 2.5,
+        work: "1. 完成首页自适应改版",
+        isOvertime: true
+    )
+    #expect(err == nil)
+    #expect(model.recordedDrafts.count == 1)
+    #expect(model.recordedDrafts[0].id == original.id)
+    #expect(model.recordedDrafts[0].hours == 7.5)
+    #expect(model.recordedDrafts[0].left == 2.5)
+    #expect(model.recordedDrafts[0].work == "1. 完成首页自适应改版")
+    #expect(model.recordedDrafts[0].isOvertime)
+    #expect(!JournalHighlight.isHighlighted(date: todayDS, work: "1. 完成首页改造", in: ctx.settings))
+    #expect(JournalHighlight.isHighlighted(date: todayDS, work: "1. 完成首页自适应改版", in: ctx.settings))
+
+    // 重新加载后仍保持修改结果
+    let reloaded = LogModel(context: try makeContext())
+    #expect(reloaded.recordedDrafts.count == 1)
+    #expect(reloaded.recordedDrafts[0].hours == 7.5)
+    #expect(reloaded.recordedDrafts[0].work == "1. 完成首页自适应改版")
+    #expect(reloaded.recordedDrafts[0].isOvertime)
+
+    // 删除记录
+    let delTarget = try #require(reloaded.recordedDrafts.first)
+    let delErr = await reloaded.deleteRecordedEntry(delTarget, forDateString: todayDS)
+    #expect(delErr == nil)
+    #expect(reloaded.recordedDrafts.isEmpty)
+    #expect(reloaded.recordedEntries(forDateString: todayDS).isEmpty)
+    #expect(store.submissions(on: todayDS).isEmpty)
 }

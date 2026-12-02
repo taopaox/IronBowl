@@ -534,7 +534,7 @@ struct LogView: View {
                     }
 
                     ForEach(model.recordedDrafts) { entry in
-                        JournalRecordedCard(model: model, entry: entry, palette: p)
+                        JournalRecordedCard(model: model, dateString: model.dateString, entry: entry, palette: p)
                     }
                 }
             }
@@ -1075,15 +1075,28 @@ private struct JournalDraftCard: View {
 
 private struct JournalRecordedCard: View {
     let model: LogModel
+    let dateString: String
     let entry: DraftEntry
     let palette: JournalPalette
+
+    @State private var isEditing = false
+    @State private var editWork = ""
+    @State private var editHours = 1.0
+    @State private var editLeft = 0.0
+    @State private var editOvertime = false
+    @State private var localError: String?
+    @State private var confirmDelete = false
 
     private var accent: Color {
         entry.isOvertime ? palette.stampPurple : palette.stampGreen
     }
 
+    private var isSaving: Bool {
+        model.updatingRecordedIDs.contains(entry.id)
+    }
+
     private var isHighlighted: Bool {
-        JournalHighlight.isHighlighted(date: model.dateString, work: entry.work, in: model.settings)
+        JournalHighlight.isHighlighted(date: dateString, work: entry.work, in: model.settings)
     }
 
     private var recordedTitle: String {
@@ -1096,51 +1109,209 @@ private struct JournalRecordedCard: View {
 
     var body: some View {
         let trimmed = entry.work.trimmingCharacters(in: .whitespacesAndNewlines)
-        JournalPaperCard(palette: palette, accent: accent, highlighted: isHighlighted) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 12) {
-                    Text(trimmed.isEmpty ? "（无工作内容说明）" : trimmed)
-                        .font(DS.font(14, .medium))
-                        .foregroundStyle(trimmed.isEmpty ? palette.inkTertiary : palette.ink)
-                        .lineSpacing(4)
-                        .textSelection(.enabled)
-                        .padding(.horizontal, isHighlighted ? 4 : 0)
-                        .background(isHighlighted ? palette.highlightFill : .clear, in: .rect(cornerRadius: 4))
-
-                    Spacer(minLength: 8)
-
-                    Text("\(hoursText(entry.hours))h")
-                        .font(DS.font(18, .bold).monospacedDigit())
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(accent.opacity(0.11), in: .rect(cornerRadius: 8))
-                }
-
-                HStack(spacing: 7) {
-                    Tag("✓ 已入账", color: palette.stampGreen)
-                    if entry.isOvertime { Tag("加班", color: palette.stampPurple) }
-                    if entry.isFallback { Tag("兜底", color: palette.stampAmber) }
-                    Text(recordedTitle)
-                        .font(DS.font(12))
-                        .foregroundStyle(palette.inkSecondary)
-                        .lineLimit(1)
-                    Spacer()
-                    Text("剩余 \(hoursText(entry.left))h")
-                        .font(DS.font(11.5).monospacedDigit())
-                        .foregroundStyle(palette.inkTertiary)
-
-                    Button {
-                        JournalHighlight.toggle(date: model.dateString, work: entry.work, in: model.settings)
-                    } label: {
-                        Image(systemName: "highlighter")
-                            .font(DS.font(11.5))
-                            .foregroundStyle(isHighlighted ? palette.stampAmber : palette.inkTertiary)
+        JournalPaperCard(
+            palette: palette,
+            accent: isEditing ? palette.stampAmber : accent,
+            highlighted: !isEditing && isHighlighted
+        ) {
+            if isEditing {
+                editBody
+            } else {
+                readBody(trimmed: trimmed)
+            }
+        }
+        .alert("删除这条已入账日报？", isPresented: $confirmDelete) {
+            Button("确认删除", role: .destructive) {
+                Task {
+                    if let err = await model.deleteRecordedEntry(entry, forDateString: dateString) {
+                        localError = err
                     }
-                    .buttonStyle(.plain)
-                    .disabled(trimmed.isEmpty)
-                    .help(isHighlighted ? "取消荧光笔重点" : "标为荧光笔重点")
                 }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(model.isConfigured
+                 ? "将从禅道和本机记录中永久删除「\(recordedTitle)」的 \(hoursText(entry.hours))h 日志。"
+                 : "将从本机记录中删除「\(recordedTitle)」的 \(hoursText(entry.hours))h 日志。")
+        }
+    }
+
+    private func readBody(trimmed: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 12) {
+                Text(trimmed.isEmpty ? "（无工作内容说明）" : trimmed)
+                    .font(DS.font(14, .medium))
+                    .foregroundStyle(trimmed.isEmpty ? palette.inkTertiary : palette.ink)
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, isHighlighted ? 4 : 0)
+                    .background(isHighlighted ? palette.highlightFill : .clear, in: .rect(cornerRadius: 4))
+
+                Spacer(minLength: 8)
+
+                Text("\(hoursText(entry.hours))h")
+                    .font(DS.font(18, .bold).monospacedDigit())
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(accent.opacity(0.11), in: .rect(cornerRadius: 8))
+            }
+
+            HStack(spacing: 7) {
+                Tag("✓ 已入账", color: palette.stampGreen)
+                if entry.isOvertime { Tag("加班", color: palette.stampPurple) }
+                if entry.isFallback { Tag("兜底", color: palette.stampAmber) }
+                Text(recordedTitle)
+                    .font(DS.font(12))
+                    .foregroundStyle(palette.inkSecondary)
+                    .lineLimit(1)
+                Spacer()
+                Text("剩余 \(hoursText(entry.left))h")
+                    .font(DS.font(11.5).monospacedDigit())
+                    .foregroundStyle(palette.inkTertiary)
+
+                Button {
+                    JournalHighlight.toggle(date: dateString, work: entry.work, in: model.settings)
+                } label: {
+                    Image(systemName: "highlighter")
+                        .font(DS.font(11.5))
+                        .foregroundStyle(isHighlighted ? palette.stampAmber : palette.inkTertiary)
+                }
+                .buttonStyle(.plain)
+                .disabled(trimmed.isEmpty || isSaving)
+                .help(isHighlighted ? "取消荧光笔重点" : "标为荧光笔重点")
+
+                Button {
+                    startEditing()
+                } label: {
+                    Label("修改", systemImage: "pencil")
+                        .font(DS.font(11.5, .semibold))
+                        .foregroundStyle(palette.inkSecondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(palette.paperAlt, in: .rect(cornerRadius: 5))
+                }
+                .buttonStyle(.plain)
+                .disabled(isSaving)
+                .help("修改已入账的工作内容与工时并同步禅道")
+
+                Button {
+                    confirmDelete = true
+                } label: {
+                    Image(systemName: "trash")
+                        .font(DS.font(11.5))
+                        .foregroundStyle(palette.stampRed.opacity(0.85))
+                }
+                .buttonStyle(.plain)
+                .disabled(isSaving)
+                .help("删除这条已入账日报")
+            }
+
+            if let localError {
+                Text(localError)
+                    .font(DS.font(11.5))
+                    .foregroundStyle(palette.stampRed)
+            }
+        }
+    }
+
+    private var editBody: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                Text(recordedTitle)
+                    .font(DS.font(12.5, .semibold))
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+                Tag("修改已入账", color: palette.stampAmber)
+                Spacer(minLength: 4)
+                if isSaving {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            TextEditor(text: $editWork)
+                .font(DS.font(13.5))
+                .lineSpacing(4)
+                .scrollContentBackground(.hidden)
+                .frame(minHeight: 68)
+                .padding(9)
+                .background(palette.paperAlt, in: .rect(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(palette.borderStrong)
+                }
+                .disabled(isSaving)
+
+            HStack(spacing: 10) {
+                Text("消耗")
+                    .font(DS.font(12))
+                    .foregroundStyle(palette.inkSecondary)
+                DSStepper(value: $editHours, in: 0.5...24, step: 0.5) { "\(hoursText($0)) h" }
+                    .disabled(isSaving)
+
+                Text("剩余")
+                    .font(DS.font(12))
+                    .foregroundStyle(palette.inkSecondary)
+                TextField("", value: $editLeft, format: .number)
+                    .textFieldStyle(.ds)
+                    .frame(width: 56)
+                    .disabled(isSaving)
+
+                Spacer()
+
+                Toggle("加班", isOn: $editOvertime)
+                    .toggleStyle(.checkbox)
+                    .font(DS.font(12))
+                    .foregroundStyle(palette.inkSecondary)
+                    .disabled(isSaving)
+            }
+
+            if let localError {
+                Text(localError)
+                    .font(DS.font(11.5))
+                    .foregroundStyle(palette.stampRed)
+            }
+
+            HStack(spacing: 8) {
+                Spacer()
+                Button("取消") {
+                    localError = nil
+                    isEditing = false
+                }
+                .buttonStyle(.journalSecondary(palette))
+                .disabled(isSaving)
+
+                Button(model.isConfigured ? "保存并同步禅道" : "保存修改") {
+                    saveEdits()
+                }
+                .buttonStyle(.journalPrimary(tint: palette.stampGreen))
+                .disabled(isSaving || editWork.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editHours <= 0)
+            }
+        }
+    }
+
+    private func startEditing() {
+        editWork = entry.work
+        editHours = max(0.5, entry.hours)
+        editLeft = max(0, entry.left)
+        editOvertime = entry.isOvertime
+        localError = nil
+        isEditing = true
+    }
+
+    private func saveEdits() {
+        localError = nil
+        Task {
+            if let err = await model.updateRecordedEntry(
+                entry,
+                forDateString: dateString,
+                hours: editHours,
+                left: editLeft,
+                work: editWork,
+                isOvertime: editOvertime
+            ) {
+                localError = err
+            } else {
+                isEditing = false
             }
         }
     }

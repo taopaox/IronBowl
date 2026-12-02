@@ -70,6 +70,7 @@ final class LogModel {
     var isLoadingMonth = false
     var isGenerating = false
     var isSubmitting = false
+    var updatingRecordedIDs: Set<UUID> = []
     var hasSyncedRemoteRecorded = false
     var message: String?
     var errorMessage: String?
@@ -927,11 +928,15 @@ final class LogModel {
                 continue
             }
             do {
-                try await zentao().recordEstimate(taskID: taskID, date: targetDateString, consumed: d.hours, left: d.left, work: d.work)
-                store.add(Submission(id: nil, date: targetDateString, taskID: taskID, hours: d.hours, left: d.left,
-                                     work: d.work, isOvertime: d.isOvertime, submittedAt: Date()))
+                let created = try await zentao().recordEstimate(taskID: taskID, date: targetDateString, consumed: d.hours, left: d.left, work: d.work)
+                let localID = store.add(Submission(id: nil, date: targetDateString, taskID: taskID, hours: d.hours, left: d.left,
+                                                   work: d.work, isOvertime: d.isOvertime, submittedAt: Date()))
                 store.setLastTask(taskID, for: d.repoPaths)
                 d.isRecorded = true
+                d.remoteEstimateID = created?.id
+                d.remoteObjectType = created?.objectType ?? "task"
+                d.remoteObjectID = created?.objectID ?? taskID
+                d.localSubmissionID = localID
                 submittedIDs.insert(d.id)
                 newlyRecorded.append(d)
             } catch {
@@ -948,6 +953,197 @@ final class LogModel {
         }
         refreshTodaySubmitted()
         return (newlyRecorded, failures)
+    }
+
+    // MARK: 修改与删除已入账日报
+
+    private func resolveRemoteEstimate(for entry: DraftEntry, on ds: String) async throws -> ZentaoEstimate? {
+        let candidates: [ZentaoEstimate]
+        if let tid = entry.taskID, tid > 0 {
+            candidates = try await zentao().estimates(taskID: tid)
+        } else {
+            candidates = try await zentao().myEstimates(on: ds, taskIDs: candidateEstimateTaskIDs())
+        }
+        let targetWork = DraftGenerator.normalizeWork(entry.work)
+        return candidates.first { est in
+            est.date == ds
+                && abs(est.consumed - entry.hours) < 0.01
+                && DraftGenerator.normalizeWork(est.work) == targetWork
+                && (entry.taskID == nil || est.taskID == entry.taskID)
+        }
+    }
+
+    private func resolveLocalSubmissionID(for entry: DraftEntry, on ds: String) -> Int64? {
+        if let id = entry.localSubmissionID {
+            return id
+        }
+        let targetWork = DraftGenerator.normalizeWork(entry.work)
+        return store.submissions(on: ds).first { s in
+            (entry.taskID == nil || s.taskID == entry.taskID)
+                && abs(s.hours - entry.hours) < 0.01
+                && DraftGenerator.normalizeWork(s.work) == targetWork
+        }?.id
+    }
+
+    @discardableResult
+    func updateRecordedEntry(
+        _ original: DraftEntry,
+        forDateString ds: String,
+        hours: Double,
+        left: Double,
+        work: String,
+        isOvertime: Bool
+    ) async -> String? {
+        guard !updatingRecordedIDs.contains(original.id) else { return "正在保存中，请稍候" }
+        let trimmedWork = work.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedWork.isEmpty else { return "工作内容不能为空" }
+        guard hours.isFinite && hours > 0 else { return "消耗工时必须大于 0" }
+        guard left.isFinite && left >= 0 else { return "剩余工时不能为负数" }
+
+        updatingRecordedIDs.insert(original.id)
+        defer { updatingRecordedIDs.remove(original.id) }
+        errorMessage = nil
+        message = nil
+
+        var finalHours = hours
+        var finalLeft = left
+        var finalWork = trimmedWork
+        var resolvedRemoteID = original.remoteEstimateID
+        var resolvedObjectType = original.remoteObjectType ?? "task"
+        var resolvedObjectID = original.remoteObjectID ?? original.taskID
+
+        if isConfigured {
+            do {
+                if resolvedRemoteID == nil, let matched = try await resolveRemoteEstimate(for: original, on: ds) {
+                    resolvedRemoteID = matched.id
+                    resolvedObjectType = matched.objectType
+                    resolvedObjectID = matched.objectID ?? (matched.taskID > 0 ? matched.taskID : resolvedObjectID)
+                }
+                guard let estimateID = resolvedRemoteID else {
+                    let msg = "未在禅道找到该条工时记录 ID，请先点右上角刷新同步后再修改"
+                    errorMessage = msg
+                    return msg
+                }
+                let verified = try await zentao().updateEstimate(
+                    estimateID: estimateID,
+                    taskID: original.taskID,
+                    objectType: resolvedObjectType,
+                    objectID: resolvedObjectID,
+                    date: ds,
+                    consumed: hours,
+                    left: left,
+                    work: trimmedWork
+                )
+                finalHours = verified.consumed
+                finalLeft = verified.left
+                let verifiedWork = verified.work.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !verifiedWork.isEmpty {
+                    finalWork = verifiedWork
+                }
+            } catch {
+                let msg = error.localizedDescription
+                errorMessage = msg
+                return msg
+            }
+        }
+
+        var resolvedLocalID = resolveLocalSubmissionID(for: original, on: ds)
+        if let localID = resolvedLocalID {
+            store.updateSubmission(id: localID, hours: finalHours, left: finalLeft, work: finalWork, isOvertime: isOvertime)
+        } else if isOvertime, let tid = original.taskID {
+            resolvedLocalID = store.add(Submission(
+                id: nil,
+                date: ds,
+                taskID: tid,
+                hours: finalHours,
+                left: finalLeft,
+                work: finalWork,
+                isOvertime: true,
+                submittedAt: Date()
+            ))
+        }
+
+        if original.work != finalWork,
+           JournalHighlight.isHighlighted(date: ds, work: original.work, in: settings) {
+            JournalHighlight.toggle(date: ds, work: original.work, in: settings)
+            if !JournalHighlight.isHighlighted(date: ds, work: finalWork, in: settings) {
+                JournalHighlight.toggle(date: ds, work: finalWork, in: settings)
+            }
+        }
+
+        if var list = recordedByDate[ds], let idx = list.firstIndex(where: { $0.id == original.id }) {
+            list[idx].hours = finalHours
+            list[idx].left = finalLeft
+            list[idx].work = finalWork
+            list[idx].isOvertime = isOvertime
+            list[idx].remoteEstimateID = resolvedRemoteID
+            list[idx].remoteObjectType = resolvedObjectType
+            list[idx].remoteObjectID = resolvedObjectID
+            list[idx].localSubmissionID = resolvedLocalID
+            recordedByDate[ds] = list
+        }
+        if dateString == ds {
+            loadDraftsForCurrentDate()
+        }
+        refreshTodaySubmitted()
+        if isConfigured {
+            await loadTasks()
+        }
+        if isConfigured && abs(finalLeft - left) > 0.01 {
+            message = "已更新禅道日报记录（禅道保持剩余工时 \(hoursText(finalLeft))h）"
+        } else {
+            message = isConfigured ? "已更新禅道日报记录" : "已更新本地日报记录"
+        }
+        return nil
+    }
+
+    @discardableResult
+    func deleteRecordedEntry(_ original: DraftEntry, forDateString ds: String) async -> String? {
+        guard !updatingRecordedIDs.contains(original.id) else { return "正在处理中，请稍候" }
+        updatingRecordedIDs.insert(original.id)
+        defer { updatingRecordedIDs.remove(original.id) }
+        errorMessage = nil
+        message = nil
+
+        var resolvedRemoteID = original.remoteEstimateID
+        if isConfigured {
+            do {
+                if resolvedRemoteID == nil, let matched = try await resolveRemoteEstimate(for: original, on: ds) {
+                    resolvedRemoteID = matched.id
+                }
+                guard let estimateID = resolvedRemoteID else {
+                    let msg = "未在禅道找到该条工时记录 ID，请先点右上角刷新同步后再删除"
+                    errorMessage = msg
+                    return msg
+                }
+                try await zentao().deleteEstimate(estimateID: estimateID, taskID: original.taskID, date: ds)
+            } catch {
+                let msg = error.localizedDescription
+                errorMessage = msg
+                return msg
+            }
+        }
+
+        if let localID = resolveLocalSubmissionID(for: original, on: ds) {
+            store.deleteSubmission(id: localID)
+        }
+        if var list = recordedByDate[ds] {
+            list.removeAll { $0.id == original.id }
+            if list.isEmpty {
+                recordedByDate.removeValue(forKey: ds)
+            } else {
+                recordedByDate[ds] = list
+            }
+        }
+        if dateString == ds {
+            loadDraftsForCurrentDate()
+        }
+        refreshTodaySubmitted()
+        if isConfigured {
+            await loadTasks()
+        }
+        message = isConfigured ? "已删除该条禅道日报记录" : "已删除该条本地日报记录"
+        return nil
     }
 
     /// 供定时任务调用：检查今日是否已提交，未提交则扫描、生成并自动提交到禅道（不影响用户正在浏览的日期）。

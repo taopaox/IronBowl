@@ -33,6 +33,7 @@ public nonisolated struct ZentaoBug: Sendable, Identifiable, Hashable, Codable {
 
 /// 禅道里某任务的一条工时记录。
 public nonisolated struct ZentaoEstimate: Sendable, Hashable {
+    public let id: Int?
     public let taskID: Int
     public let date: String
     public let consumed: Double
@@ -42,6 +43,7 @@ public nonisolated struct ZentaoEstimate: Sendable, Hashable {
     public let objectType: String
     public let objectTitle: String?
     public let projectID: Int?
+    public let objectID: Int?
 
     public init(
         taskID: Int,
@@ -52,8 +54,11 @@ public nonisolated struct ZentaoEstimate: Sendable, Hashable {
         account: String,
         objectType: String = "task",
         objectTitle: String? = nil,
-        projectID: Int? = nil
+        projectID: Int? = nil,
+        id: Int? = nil,
+        objectID: Int? = nil
     ) {
+        self.id = id
         self.taskID = taskID
         self.date = date
         self.consumed = consumed
@@ -63,6 +68,7 @@ public nonisolated struct ZentaoEstimate: Sendable, Hashable {
         self.objectType = objectType
         self.objectTitle = objectTitle
         self.projectID = projectID
+        self.objectID = objectID
     }
 }
 
@@ -72,6 +78,10 @@ public nonisolated enum ZentaoError: LocalizedError, Sendable {
     case badResponse(String)
     case submitFailed(taskID: Int, reason: String)
     case submitNotVerified(taskID: Int)
+    case updateFailed(estimateID: Int, reason: String)
+    case updateNotVerified(estimateID: Int)
+    case deleteFailed(estimateID: Int, reason: String)
+    case deleteNotVerified(estimateID: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -80,6 +90,10 @@ public nonisolated enum ZentaoError: LocalizedError, Sendable {
         case .badResponse(let s): "禅道返回了看不懂的内容：\(s.prefix(200))"
         case .submitFailed(let id, let reason): "任务 #\(id) 提交失败：\(reason)"
         case .submitNotVerified(let id): "任务 #\(id) 提交后没在禅道里查到这条工时，请到禅道确认"
+        case .updateFailed(let id, let reason): "日志 #\(id) 更新失败：\(reason)"
+        case .updateNotVerified(let id): "日志 #\(id) 修改后未在禅道确认生效，请到禅道核对"
+        case .deleteFailed(let id, let reason): "日志 #\(id) 删除失败：\(reason)"
+        case .deleteNotVerified(let id): "日志 #\(id) 删除后在禅道仍可查到，请到禅道核对"
         }
     }
 }
@@ -223,24 +237,26 @@ public actor ZentaoClient {
             }
         }
         let obj = try await getJSON("task-recordEstimate-\(taskID).json")
-        let raw: [[String: Any]]
+        let raw: [(key: String?, value: [String: Any])]
         if let arr = obj["estimates"] as? [[String: Any]] {
-            raw = arr
+            raw = arr.map { (nil, $0) }
         } else if let dict = obj["estimates"] as? [String: [String: Any]] {
-            raw = dict.sorted { (Int($0.key) ?? Int.max, $0.key) < (Int($1.key) ?? Int.max, $1.key) }.map(\.value)
+            raw = dict.sorted { (Int($0.key) ?? Int.max, $0.key) < (Int($1.key) ?? Int.max, $1.key) }.map { ($0.key, $0.value) }
         } else if let efforts = Self.parseEfforts(obj, fallbackTaskID: taskID) {
             return efforts.sorted { $0.date < $1.date }
         } else {
             raw = []
         }
-        return raw.map { e in
+        return raw.map { key, e in
             ZentaoEstimate(
                 taskID: taskID,
                 date: String(((e["date"] as? String) ?? "").prefix(10)),
                 consumed: Self.double(e["consumed"]) ?? 0,
                 left: Self.double(e["left"]) ?? 0,
                 work: ((e["work"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-                account: (e["account"] as? String) ?? ""
+                account: (e["account"] as? String) ?? "",
+                id: Self.int(e["id"]) ?? key.flatMap(Int.init),
+                objectID: taskID
             )
         }
     }
@@ -309,10 +325,12 @@ public actor ZentaoClient {
         return collected
     }
 
-    /// 给任务记一条工时，提交后回查确认。
-    public func recordEstimate(taskID: Int, date: String, consumed: Double, left: Double, work: String) async throws {
+    /// 给任务记一条工时，提交后回查确认并返回新建的工时条目。
+    @discardableResult
+    public func recordEstimate(taskID: Int, date: String, consumed: Double, left: Double, work: String) async throws -> ZentaoEstimate? {
         try await ensureLogin()
-        let before = try await estimates(taskID: taskID).count
+        let before = try await estimates(taskID: taskID)
+        let beforeIDs = Set(before.compactMap(\.id))
         let trimmedWork = work.trimmingCharacters(in: .whitespacesAndNewlines)
         let path: String
         var form: [String: String] = [
@@ -334,25 +352,175 @@ public actor ZentaoClient {
             throw ZentaoError.submitFailed(taskID: taskID, reason: reason)
         }
         let after = try await estimates(taskID: taskID)
-        let found = after.count > before
-            || after.contains {
-                $0.date == date
-                    && abs($0.consumed - consumed) < 0.01
-                    && $0.work.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedWork
+        let matchesFields: (ZentaoEstimate) -> Bool = {
+            $0.date == date
+                && abs($0.consumed - consumed) < 0.01
+                && $0.work.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedWork
+        }
+        let newlyMatched = after.last {
+            guard let id = $0.id else { return false }
+            return !beforeIDs.contains(id) && matchesFields($0)
+        }
+        let fallbackMatched = after.last(where: matchesFields)
+        let newlyAddedByID = after.last {
+            guard let id = $0.id else { return false }
+            return !beforeIDs.contains(id)
+        }
+        let resolved = newlyMatched ?? fallbackMatched ?? (after.count > before.count ? (newlyAddedByID ?? after.last) : nil)
+        if after.count <= before.count && fallbackMatched == nil {
+            throw ZentaoError.submitNotVerified(taskID: taskID)
+        }
+        return resolved
+    }
+
+    /// 修改已入账的禅道工时记录，提交后回查确认。
+    @discardableResult
+    public func updateEstimate(
+        estimateID: Int,
+        taskID: Int?,
+        objectType: String = "task",
+        objectID: Int? = nil,
+        date: String,
+        consumed: Double,
+        left: Double,
+        work: String
+    ) async throws -> ZentaoEstimate {
+        try await ensureLogin()
+        if supportsEffortModule == nil {
+            if let tid = taskID, tid > 0 {
+                _ = try? await estimates(taskID: tid)
+            } else {
+                _ = try? await myEfforts(since: date, maxPages: 1)
             }
-        if !found { throw ZentaoError.submitNotVerified(taskID: taskID) }
+        }
+        let trimmedWork = work.trimmingCharacters(in: .whitespacesAndNewlines)
+        if supportsEffortModule == true {
+            let detailObj = try? await getJSON("effort-edit-\(estimateID).json")
+            let existing = detailObj?["effort"] as? [String: Any]
+            let form = Self.buildEffortEditForm(
+                existing: existing,
+                objectType: objectType,
+                objectID: objectID ?? taskID,
+                date: date,
+                consumed: consumed,
+                left: left,
+                work: work
+            )
+            let postData = try await postForm("effort-edit-\(estimateID).json", form: form)
+            if let reason = Self.failureReason(postData) {
+                throw ZentaoError.updateFailed(estimateID: estimateID, reason: reason)
+            }
+            var verified: ZentaoEstimate?
+            if let verifyObj = try? await getJSON("effort-edit-\(estimateID).json") {
+                verified = Self.parseEffortDetail(verifyObj)
+            }
+            if verified == nil, let tid = taskID, tid > 0 {
+                verified = try await estimates(taskID: tid).first { $0.id == estimateID }
+            }
+            guard let verified,
+                  abs(verified.consumed - consumed) < 0.01,
+                  verified.work.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedWork else {
+                throw ZentaoError.updateNotVerified(estimateID: estimateID)
+            }
+            return verified
+        }
+
+        let form: [String: String] = [
+            "date": date,
+            "consumed": Self.format(consumed),
+            "left": Self.format(left),
+            "work": work,
+        ]
+        let postData = try await postForm("task-editEstimate-\(estimateID).json", form: form)
+        if let reason = Self.failureReason(postData) {
+            throw ZentaoError.updateFailed(estimateID: estimateID, reason: reason)
+        }
+        if let tid = taskID, tid > 0 {
+            let after = try await estimates(taskID: tid)
+            let verified = after.first { $0.id == estimateID }
+                ?? after.last {
+                    $0.date == date
+                        && abs($0.consumed - consumed) < 0.01
+                        && $0.work.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedWork
+                }
+            guard let verified,
+                  abs(verified.consumed - consumed) < 0.01,
+                  verified.work.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedWork else {
+                throw ZentaoError.updateNotVerified(estimateID: estimateID)
+            }
+            return verified
+        }
+        return ZentaoEstimate(
+            taskID: 0,
+            date: date,
+            consumed: consumed,
+            left: left,
+            work: trimmedWork,
+            account: account,
+            objectType: objectType,
+            id: estimateID,
+            objectID: objectID
+        )
+    }
+
+    /// 删除已入账的禅道工时记录，提交后回查确认。
+    public func deleteEstimate(estimateID: Int, taskID: Int?, date: String) async throws {
+        try await ensureLogin()
+        if supportsEffortModule == nil {
+            if let tid = taskID, tid > 0 {
+                _ = try? await estimates(taskID: tid)
+            } else {
+                _ = try? await myEfforts(since: date, maxPages: 1)
+            }
+        }
+        if supportsEffortModule == true {
+            let data = try await getData("effort-delete-\(estimateID)-yes.json")
+            if let reason = Self.failureReason(data) {
+                throw ZentaoError.deleteFailed(estimateID: estimateID, reason: reason)
+            }
+            if let tid = taskID, tid > 0 {
+                let remaining = try await estimates(taskID: tid)
+                if remaining.contains(where: { $0.id == estimateID }) {
+                    throw ZentaoError.deleteNotVerified(estimateID: estimateID)
+                }
+            } else if let efforts = try await myEfforts(since: date, maxPages: 3) {
+                if efforts.contains(where: { $0.id == estimateID }) {
+                    throw ZentaoError.deleteNotVerified(estimateID: estimateID)
+                }
+            }
+            return
+        }
+
+        let data = try await getData("task-deleteEstimate-\(estimateID)-yes.json")
+        if let reason = Self.failureReason(data) {
+            throw ZentaoError.deleteFailed(estimateID: estimateID, reason: reason)
+        }
+        if let tid = taskID, tid > 0 {
+            let remaining = try await estimates(taskID: tid)
+            if remaining.contains(where: { $0.id == estimateID }) {
+                throw ZentaoError.deleteNotVerified(estimateID: estimateID)
+            }
+        }
     }
 
     // MARK: 底层
 
-    private func getJSON(_ path: String, retry: Bool = true) async throws -> [String: Any] {
+    private func getData(_ path: String, retry: Bool = true) async throws -> Data {
         try await ensureLogin()
-        let (data, _) = try await request(path)
+        let (data, http) = try await request(path)
         if Self.looksLoggedOut(data) {
             guard retry else { throw ZentaoError.loginFailed("会话已失效") }
             loggedIn = false
-            return try await getJSON(path, retry: false)
+            return try await getData(path, retry: false)
         }
+        guard (200..<400).contains(http.statusCode) else {
+            throw ZentaoError.badResponse("HTTP \(http.statusCode)")
+        }
+        return data
+    }
+
+    private func getJSON(_ path: String, retry: Bool = true) async throws -> [String: Any] {
+        let data = try await getData(path, retry: retry)
         return try Self.payload(data)
     }
 
@@ -448,36 +616,91 @@ public actor ZentaoClient {
     }
 
     static func parseEfforts(_ obj: [String: Any], fallbackTaskID: Int? = nil) -> [ZentaoEstimate]? {
-        let raw: [[String: Any]]
+        let raw: [(key: String?, value: [String: Any])]
         if let arr = obj["efforts"] as? [[String: Any]] {
-            raw = arr
+            raw = arr.map { (nil, $0) }
         } else if let dict = obj["efforts"] as? [String: [String: Any]] {
-            raw = dict.sorted { (Int($0.key) ?? Int.max, $0.key) < (Int($1.key) ?? Int.max, $1.key) }.map(\.value)
+            raw = dict.sorted { (Int($0.key) ?? Int.max, $0.key) < (Int($1.key) ?? Int.max, $1.key) }.map { ($0.key, $0.value) }
         } else {
             return nil
         }
-        return raw.compactMap { e in
-            if Self.int(e["deleted"]) == 1 { return nil }
-            let rawType = ((e["objectType"] as? String) ?? "task")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            let objectType = rawType.isEmpty ? "task" : rawType
-            let taskID = objectType == "task"
-                ? (Self.int(e["objectID"]) ?? Self.int(e["task"]) ?? fallbackTaskID ?? 0)
-                : 0
-            let rawTitle = ((e["objectTitle"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return ZentaoEstimate(
-                taskID: taskID,
-                date: String(((e["date"] as? String) ?? "").prefix(10)),
-                consumed: Self.double(e["consumed"]) ?? 0,
-                left: Self.double(e["left"]) ?? 0,
-                work: ((e["work"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
-                account: (e["account"] as? String) ?? "",
-                objectType: objectType,
-                objectTitle: rawTitle.isEmpty ? nil : rawTitle,
-                projectID: Self.int(e["project"])
-            )
+        return raw.compactMap { parseEffortEntry($0.value, fallbackID: $0.key.flatMap(Int.init), fallbackTaskID: fallbackTaskID) }
+    }
+
+    static func parseEffortDetail(_ obj: [String: Any]) -> ZentaoEstimate? {
+        guard let e = obj["effort"] as? [String: Any] else { return nil }
+        return parseEffortEntry(e)
+    }
+
+    private static func parseEffortEntry(
+        _ e: [String: Any],
+        fallbackID: Int? = nil,
+        fallbackTaskID: Int? = nil
+    ) -> ZentaoEstimate? {
+        if Self.int(e["deleted"]) == 1 { return nil }
+        let rawType = ((e["objectType"] as? String) ?? "task")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let objectType = rawType.isEmpty ? "task" : rawType
+        let rawObjectID = Self.int(e["objectID"])
+        let taskID = objectType == "task"
+            ? (rawObjectID ?? Self.int(e["task"]) ?? fallbackTaskID ?? 0)
+            : 0
+        let resolvedObjectID = rawObjectID ?? (objectType == "task" && taskID > 0 ? taskID : nil)
+        let rawTitle = ((e["objectTitle"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return ZentaoEstimate(
+            taskID: taskID,
+            date: String(((e["date"] as? String) ?? "").prefix(10)),
+            consumed: Self.double(e["consumed"]) ?? 0,
+            left: Self.double(e["left"]) ?? 0,
+            work: ((e["work"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+            account: (e["account"] as? String) ?? "",
+            objectType: objectType,
+            objectTitle: rawTitle.isEmpty ? nil : rawTitle,
+            projectID: Self.int(e["project"]),
+            id: Self.int(e["id"]) ?? fallbackID,
+            objectID: resolvedObjectID
+        )
+    }
+
+    static func buildEffortEditForm(
+        existing: [String: Any]?,
+        objectType: String,
+        objectID: Int?,
+        date: String,
+        consumed: Double,
+        left: Double,
+        work: String
+    ) -> [String: String] {
+        let existingType = (existing?["objectType"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedType = (existingType?.isEmpty == false) ? existingType! : objectType
+        let resolvedObjectID = Self.int(existing?["objectID"]) ?? objectID ?? 0
+
+        var form: [String: String] = [
+            "date": date,
+            "consumed": Self.format(consumed),
+            "left": Self.format(left),
+            "work": work,
+            "objectType": resolvedType,
+            "objectID": String(resolvedObjectID),
+        ]
+        if let project = Self.int(existing?["project"]) {
+            form["project"] = String(project)
         }
+        if let execution = Self.int(existing?["execution"]) {
+            form["execution"] = String(execution)
+        }
+        if let product = existing?["product"] as? String, !product.isEmpty {
+            form["product"] = product
+        }
+        if let begin = existing?["begin"] as? String, !begin.isEmpty, begin != "-1" {
+            form["begin"] = begin
+        }
+        if let end = existing?["end"] as? String, !end.isEmpty, end != "-1" {
+            form["end"] = end
+        }
+        return form
     }
 
     static func looksLoggedOut(_ data: Data) -> Bool {

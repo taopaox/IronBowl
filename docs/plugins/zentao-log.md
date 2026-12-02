@@ -8,17 +8,17 @@
 | :--- | :--- | :--- |
 | `ZentaoLogPlugin.swift` | `ZentaoLogPlugin`, `LogReminderScheduler` | 插件入口（左侧栏归入「汇报」分组并显示为「日报」，设置与菜单栏保留「禅道日志」）、首页快捷操作/一句话记日志、对话意图路由、菜单栏状态与提醒调度 |
 | `ZentaoChatHandler.swift` | `ZentaoChatHandler`, `ZentaoChatIntent` | 识别首页对话中的生成/查看日报及 `记日志：` 指令（过滤代码/调试类提问） |
-| `Views/ZentaoDailyChatCard.swift` | `ZentaoDailyChatCard` | 在首页聊天流内直接渲染并操作的日报卡片（切换禅道任务、调整工时、修改内容、记加班、重新生成与提交禅道） |
-| `LogModel.swift` | `LogModel`, `LogViewMode` | `@Observable` 业务状态：扫描、任务/已写工时同步（含最近 7 天与按月日历数据缓存）、草稿读写、当日工时/加班、提交与 AI 解析 |
+| `Views/ZentaoDailyChatCard.swift` | `ZentaoDailyChatCard` | 在首页聊天流内直接渲染并操作的日报卡片（切换禅道任务、调整工时、修改草稿及已入账记录、记加班、重新生成与提交禅道） |
+| `LogModel.swift` | `LogModel`, `LogViewMode` | `@Observable` 业务状态：扫描、任务/已写工时同步（含最近 7 天与按月日历数据缓存）、草稿读写、已入账记录修改与删除（`updateRecordedEntry` / `deleteRecordedEntry`）、当日工时/加班、提交与 AI 解析 |
 | `EffortCalendarHelper.swift` | `EffortCalendarLayout`, `EffortCalendarCell`, `EffortCalendarDayStatus`, `EffortCalendarMonthSummary` | 月历视图网格计算（周一对齐）、单日工时状态判定与自然月工时汇总逻辑 |
 | `DailyLogQuery.swift` | `ZentaoDailyLogService`, `DailyLogItem`, `DailyLogRangeResult` | 面向周报等跨天插件的只读区间日报查询服务（融合禅道远端、本地已提交与未提交草稿并去重） |
 | `Git/GitScanner.swift` | `GitScanner`, `RepoActivity`, `GitCommit`, `GitPeriodStats`, `GitMonthlyStats`, `GitMonthlyRawCommit`, `RepoWorkspaceStatus` | 多层级发现 Git 仓库、按作者邮箱和本地当天 00:00–24:00 扫描提交（跨仓库按哈希去重），提供年度/季度 `periodStats`、月度细分 `monthlyStats`（含合并/净提交、主贡献者、高峰日、Bug/接口/部署分类）并巡检未提交改动与未推送提交（`workspaceStatus`） |
 | `Draft/DraftGenerator.swift` | `DraftGenerator`, `DraftEntry`, `DraftInput` | 按工作日/下班时间拆条、权重分配工时、AI 结构化生成与失败拼接兜底、剩余工时递减 |
-| `Zentao/ZentaoClient.swift` | `ZentaoClient`, `ZentaoTask`, `ZentaoEstimate`, `ZentaoBug` | 禅道 PATH_INFO `.json` 客户端（登录、自动重登、企业版 `effort` 与开源版 `recordEstimate` 兼容、可配分页上限的历史工时查询、提交回查、指派给我的任务与 Bug 列表） |
+| `Zentao/ZentaoClient.swift` | `ZentaoClient`, `ZentaoTask`, `ZentaoEstimate`, `ZentaoBug` | 禅道 PATH_INFO `.json` 客户端（登录、自动重登、企业版 `effort` 与开源版 `task` 兼容、可配分页上限的历史工时查询、提交/编辑/删除与回查确认、指派给我的任务与 Bug 列表） |
 | `ZentaoAssignedWatcher.swift` | `ZentaoAssignedWatcher`, `ZentaoAssignedDiff` | 后台低频巡检新指派或重新激活的禅道 Bug 与任务，首次静默建立基线，后续增量弹窗并支持一键转待办 |
-| `Store/LogSettings.swift` | `LogKeys`, `LogMigrations`, `LogStore` | SQLite 持久化（仓库映射、本地提交记录、上次任务、未提交草稿） |
-| `Views/LogView.swift` | `LogView`, `JournalDayRingStrip`, `JournalWorkHoursCard`, `JournalCommitSlipCard`, `JournalDraftCard`, `JournalRecordedCard`, `OvertimeSheet`, `ZentaoAssignedSheet` | 双页活页手账与月历模式切换主视图（左页撕历、7 天圆环打卡条与整月日历入口、三段工时刻度与 Git 小票摘录；右页橡皮印章、荧光笔重点标黄、待提交草稿与已入账记录；支持「我的禅道」任务/Bug 速览与一键转草稿/转待办/复制 Commit 前缀） |
-| `Views/EffortCalendarView.swift` | `EffortCalendarView`, `EffortCalendarDayCell`, `EffortCalendarDayInspector` | 仿禅道 `effort-calendar.html` 的整月日报日历视图（周一~周日 7 列日历网格、格内展示每天每条工时与内容摘要、达标/未满/漏填/加班/休息状态标识、月度工时统计与右侧单日明细/跳转补录面板） |
+| `Store/LogSettings.swift` | `LogKeys`, `LogMigrations`, `LogStore` | SQLite 持久化（仓库映射、本地提交记录读写删、上次任务、未提交草稿） |
+| `Views/LogView.swift` | `LogView`, `JournalDayRingStrip`, `JournalWorkHoursCard`, `JournalCommitSlipCard`, `JournalDraftCard`, `JournalRecordedCard`, `OvertimeSheet`, `ZentaoAssignedSheet` | 双页活页手账与月历模式切换主视图（左页撕历、7 天圆环打卡条与整月日历入口、三段工时刻度与 Git 小票摘录；右页橡皮印章、荧光笔重点标黄、待提交草稿与可内联修改/删除的已入账记录；支持「我的禅道」任务/Bug 速览与一键转草稿/转待办/复制 Commit 前缀） |
+| `Views/EffortCalendarView.swift` | `EffortCalendarView`, `EffortCalendarDayCell`, `EffortCalendarDayInspector` | 仿禅道 `effort-calendar.html` 的整月日报日历视图（周一~周日 7 列日历网格、格内展示每天每条工时与内容摘要、达标/未满/漏填/加班/休息状态标识、月度工时统计与右侧单日明细/内联编辑/跳转补录面板） |
 | `Views/LogSettingsView.swift` | `ZentaoAccountSettings`, `RepoSettings`, `GenerateSettings`, `ReminderSettings` | 四个设置页：禅道账号、仓库映射、生成提示词与工时、提醒时间与样式 |
 
 ## 当日需填工时与「正常 + 加班」拆条生成
@@ -61,7 +61,8 @@
 ## 禅道接口适配（`ZentaoClient`）
 
 - 兼容企业版 biz4.x `effort` 模块与开源版 `task-recordEstimate`：登录后读取 `user.rights` 判断 `supportsEffortModule`，也可在请求响应中动态回退。
-- 每次提交工时前记录该任务既有条目数，提交后立即回查 `estimates(taskID:)` 确认新工时写入成功，否则抛出 `ZentaoError.submitNotVerified`。
+- 每次提交工时前记录该任务既有条目数，提交后立即回查 `estimates(taskID:)` 确认新工时写入成功并记录远端工时记录 ID（`remoteEstimateID`），否则抛出 `ZentaoError.submitNotVerified`。
+- **已入账日报修改与删除**：在手账页 `JournalRecordedCard`、首页/对话日报卡片 `ZentaoDailyChatCard` 及月历右侧单日明细 `EffortCalendarDayInspector` 中均支持内联修改（工作内容、消耗工时、剩余工时、加班标记）与确认删除；调用企业版 `effort-edit-{id}.json` / `effort-delete-{id}-yes.json` 或开源版 `task-editEstimate-{id}.json` / `task-deleteEstimate-{id}-yes.json` 并回查验证生效后，同步更新本地 `zentaoSubmission`、内存缓存及 `JournalHighlight` 重点标记。
 - 所有请求的脱敏摘要写入 `~/Library/Application Support/IronBowl/logs/zentao.log`。
 
 ## 常用设置键（`LogKeys`）

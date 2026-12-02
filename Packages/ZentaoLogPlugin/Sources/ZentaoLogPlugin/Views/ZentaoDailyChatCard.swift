@@ -120,7 +120,15 @@ struct ZentaoDailyChatCard: View {
                                 .foregroundStyle(DS.success)
                         }
                         ForEach(recordedEntries) { entry in
-                            RecordedDraftChatRow(model: model, entry: entry)
+                            RecordedDraftChatRow(
+                                model: model,
+                                dateString: dateString,
+                                entry: entry,
+                                onFeedback: { notice, err in
+                                    localNotice = notice
+                                    localError = err
+                                }
+                            )
                         }
                     }
                 }
@@ -464,36 +472,251 @@ private struct PendingDraftChatRow: View {
 
 private struct RecordedDraftChatRow: View {
     let model: LogModel
+    let dateString: String
     let entry: DraftEntry
+    let onFeedback: (String?, String?) -> Void
+
+    @State private var isEditing = false
+    @State private var editWork = ""
+    @State private var editHours = 1.0
+    @State private var editLeft = 0.0
+    @State private var editOvertime = false
+    @State private var rowError: String?
+    @State private var confirmDelete = false
+
+    private var isSaving: Bool {
+        model.updatingRecordedIDs.contains(entry.id)
+    }
 
     private var taskTitleText: String {
-        if let title = entry.taskTitle, !title.isEmpty { return title }
         if let task = model.task(entry.taskID) { return "#\(task.id) \(task.name)" }
+        if let id = entry.taskID, let title = entry.taskTitle, !title.isEmpty { return "#\(id) \(title)" }
+        if let title = entry.taskTitle, !title.isEmpty { return title }
         if let id = entry.taskID { return "#\(id)" }
         return "未关联任务"
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if isEditing {
+                editBody
+            } else {
+                readBody
+            }
+        }
+        .padding(9)
+        .background(
+            (isEditing ? DS.warning : DS.success).opacity(0.06),
+            in: .rect(cornerRadius: 8)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder((isEditing ? DS.warning : DS.success).opacity(0.28))
+        }
+        .alert("删除这条已入账日报？", isPresented: $confirmDelete) {
+            Button("确认删除", role: .destructive) {
+                Task {
+                    if let err = await model.deleteRecordedEntry(entry, forDateString: dateString) {
+                        rowError = err
+                        onFeedback(nil, err)
+                    } else {
+                        onFeedback(model.message ?? "已删除该条日报记录", nil)
+                    }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(model.isConfigured
+                 ? "将从禅道和本机记录中永久删除「\(taskTitleText)」的 \(hoursText(entry.hours))h 日志。"
+                 : "将从本机记录中删除「\(taskTitleText)」的 \(hoursText(entry.hours))h 日志。")
+        }
+    }
+
+    private var readBody: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(taskTitleText)
                     .font(DS.font(12, .medium))
                     .foregroundStyle(DS.text)
                     .lineLimit(1)
-                Spacer()
+                if entry.isOvertime {
+                    Text("加班")
+                        .font(DS.font(10.5, .medium))
+                        .foregroundStyle(.purple)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.purple.opacity(0.12), in: .capsule)
+                }
+                Spacer(minLength: 4)
                 Text("\(hoursText(entry.hours))h")
                     .font(DS.font(12, .semibold))
                     .monospacedDigit()
                     .foregroundStyle(DS.success)
+
+                Button {
+                    editWork = entry.work
+                    editHours = max(0.5, entry.hours)
+                    editLeft = max(0, entry.left)
+                    editOvertime = entry.isOvertime
+                    rowError = nil
+                    isEditing = true
+                } label: {
+                    Label("修改", systemImage: "pencil")
+                        .font(DS.font(11, .medium))
+                        .foregroundStyle(DS.textSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(DS.card, in: .rect(cornerRadius: 5))
+                        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(DS.border) }
+                }
+                .buttonStyle(.plain)
+                .disabled(isSaving)
+                .help("修改这条已入账日报并同步禅道")
+
+                Button {
+                    confirmDelete = true
+                } label: {
+                    Image(systemName: "trash")
+                        .font(DS.font(11))
+                        .foregroundStyle(DS.textTertiary)
+                }
+                .buttonStyle(.plain)
+                .disabled(isSaving)
+                .help("删除这条已入账日报")
             }
+
             Text(entry.work)
                 .font(DS.font(12.5))
                 .foregroundStyle(DS.textSecondary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if let rowError {
+                Text(rowError)
+                    .font(DS.font(11))
+                    .foregroundStyle(DS.danger)
+            }
         }
-        .padding(9)
-        .background(DS.success.opacity(0.06), in: .rect(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(DS.success.opacity(0.25)) }
+    }
+
+    private var editBody: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(taskTitleText)
+                    .font(DS.font(12, .medium))
+                    .foregroundStyle(DS.text)
+                    .lineLimit(1)
+                Text("修改已入账")
+                    .font(DS.font(10.5, .medium))
+                    .foregroundStyle(DS.warning)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(DS.warning.opacity(0.12), in: .capsule)
+                Spacer()
+                if isSaving {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+
+            TextField("填写工作内容…", text: $editWork, axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(DS.font(13))
+                .lineLimit(1...6)
+                .padding(8)
+                .background(DS.card, in: .rect(cornerRadius: 7))
+                .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(DS.border) }
+                .disabled(isSaving)
+
+            HStack(spacing: 8) {
+                HStack(spacing: 0) {
+                    Button {
+                        editHours = max(0.5, ((editHours - 0.5) * 2).rounded() / 2)
+                    } label: {
+                        Image(systemName: "minus").frame(width: 22, height: 22)
+                    }
+                    Text("\(hoursText(editHours))h")
+                        .font(DS.font(12, .semibold))
+                        .monospacedDigit()
+                        .frame(minWidth: 36)
+                    Button {
+                        editHours = min(24, ((editHours + 0.5) * 2).rounded() / 2)
+                    } label: {
+                        Image(systemName: "plus").frame(width: 22, height: 22)
+                    }
+                }
+                .buttonStyle(.plain)
+                .background(DS.card, in: .rect(cornerRadius: 6))
+                .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(DS.border) }
+                .disabled(isSaving)
+
+                Text("剩")
+                    .font(DS.font(11))
+                    .foregroundStyle(DS.textSecondary)
+                TextField("", value: $editLeft, format: .number)
+                    .textFieldStyle(.ds)
+                    .frame(width: 48)
+                    .disabled(isSaving)
+
+                Button {
+                    editOvertime.toggle()
+                } label: {
+                    Text(editOvertime ? "加班" : "正常")
+                        .font(DS.font(10.5, .medium))
+                        .foregroundStyle(editOvertime ? .purple : DS.textSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            (editOvertime ? Color.purple.opacity(0.12) : DS.card),
+                            in: .capsule
+                        )
+                        .overlay { Capsule().strokeBorder(DS.border) }
+                }
+                .buttonStyle(.plain)
+                .disabled(isSaving)
+
+                Spacer(minLength: 4)
+
+                Button("取消") {
+                    rowError = nil
+                    isEditing = false
+                }
+                .buttonStyle(.dsSecondary)
+                .controlSize(.small)
+                .disabled(isSaving)
+
+                Button("保存") {
+                    saveEdits()
+                }
+                .buttonStyle(.dsPrimary)
+                .controlSize(.small)
+                .disabled(isSaving || editWork.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editHours <= 0)
+            }
+
+            if let rowError {
+                Text(rowError)
+                    .font(DS.font(11))
+                    .foregroundStyle(DS.danger)
+            }
+        }
+    }
+
+    private func saveEdits() {
+        rowError = nil
+        Task {
+            if let err = await model.updateRecordedEntry(
+                entry,
+                forDateString: dateString,
+                hours: editHours,
+                left: editLeft,
+                work: editWork,
+                isOvertime: editOvertime
+            ) {
+                rowError = err
+                onFeedback(nil, err)
+            } else {
+                onFeedback(model.message ?? "已更新日报记录", nil)
+                isEditing = false
+            }
+        }
     }
 }

@@ -6,15 +6,6 @@ struct DevToolsMainView: View {
     @Bindable var model: DevToolsModel
     @Environment(\.sidebarCollapsed) private var sidebarCollapsed
 
-    enum ToolTab: String, CaseIterable, Hashable {
-        case ports = "端口管家"
-        case timestamp = "时间戳"
-        case jwt = "JWT 解析"
-        case codec = "编解码与哈希"
-        case diff = "文本对比"
-    }
-
-    @State private var activeTab: ToolTab = .ports
     @State private var showDevGroupExpanded = true
     @State private var showOtherGroupExpanded = true
     @State private var showDirectoryPopover = false
@@ -49,12 +40,28 @@ struct DevToolsMainView: View {
         VStack(spacing: 0) {
             DSPageHeader("研发工具箱", topPadding: 8) {
                 DSTabs(
-                    selection: $activeTab,
-                    options: ToolTab.allCases.map { ($0, $0.rawValue) }
+                    selection: $model.activeTab,
+                    options: DevToolsTab.allCases.map { ($0, $0.rawValue) }
                 )
                 .padding(.leading, sidebarCollapsed ? 38 : 0)
             } actions: {
-                if activeTab == .ports {
+                switch model.activeTab {
+                case .services:
+                    Button {
+                        let defaultDir = model.effectiveDevDirectoryPaths.first ?? ""
+                        model.editingServiceDraft = DevToolsModel.LocalServiceDraft(
+                            existingID: nil,
+                            name: "",
+                            workingDirectory: defaultDir,
+                            command: "",
+                            expectedPortText: "",
+                            envText: ""
+                        )
+                    } label: {
+                        Label("添加服务", systemImage: "plus")
+                    }
+                    .buttonStyle(.dsPrimary)
+                case .ports:
                     Button {
                         Task { await model.refreshPorts() }
                     } label: {
@@ -66,31 +73,79 @@ struct DevToolsMainView: View {
                     }
                     .buttonStyle(.dsPrimary)
                     .disabled(model.isScanningPorts)
+                case .hosts:
+                    Button {
+                        model.createHostsProfile()
+                    } label: {
+                        Label("新建分组", systemImage: "plus")
+                    }
+                    .buttonStyle(.dsPrimary)
+                case .http, .offline:
+                    EmptyView()
                 }
             }
 
             Divider().overlay(DS.border)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    switch activeTab {
-                    case .ports:
+            switch model.activeTab {
+            case .services:
+                LocalServicesView(model: model)
+            case .ports:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
                         portsPane
-                    case .timestamp:
-                        timestampPane
-                    case .jwt:
-                        jwtPane
-                    case .codec:
-                        codecPane
-                    case .diff:
-                        diffPane
                     }
+                    .padding(24)
+                    .frame(maxWidth: 1080)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(24)
-                .frame(maxWidth: 1080)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DS.canvas)
+            case .http:
+                HTTPReplayView(
+                    model: model,
+                    onSendToDiff: { left, right, prettyJSON in
+                        diffLeft = left
+                        diffRight = right
+                        diffPrettyJSON = prettyJSON
+                        model.activeOfflineTab = .diff
+                        model.activeTab = .offline
+                    },
+                    onSendToJWT: { token in
+                        jwtInput = token
+                        model.activeOfflineTab = .jwt
+                        model.activeTab = .offline
+                    }
+                )
+            case .hosts:
+                HostsView(model: model)
+            case .offline:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        DSTabs(
+                            selection: $model.activeOfflineTab,
+                            options: DevToolsOfflineSubTab.allCases.map { ($0, $0.rawValue) }
+                        )
+
+                        switch model.activeOfflineTab {
+                        case .timestamp:
+                            timestampPane
+                        case .jwt:
+                            jwtPane
+                        case .codec:
+                            codecPane
+                        case .diff:
+                            diffPane
+                        }
+                    }
+                    .padding(24)
+                    .frame(maxWidth: 1080)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .background(DS.canvas)
             }
-            .background(DS.canvas)
+        }
+        .sheet(item: $model.editingServiceDraft) { draft in
+            LocalServiceEditorSheet(model: model, draft: draft)
         }
         .task {
             if model.ports.isEmpty {
@@ -403,6 +458,14 @@ struct DevToolsMainView: View {
                     .buttonStyle(.dsGhost)
                     .help("在访达中打开目录：\(revealPath)")
                 }
+
+                Button {
+                    model.openCreateServiceFromPort(entry)
+                } label: {
+                    Image(systemName: "plus.rectangle.on.folder")
+                }
+                .buttonStyle(.dsGhost)
+                .help("保存为本地服务")
 
                 Button("结束 (TERM)") {
                     Task { await model.killPort(item, force: false) }

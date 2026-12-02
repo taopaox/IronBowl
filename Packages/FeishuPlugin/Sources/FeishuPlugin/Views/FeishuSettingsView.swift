@@ -38,7 +38,7 @@ struct FeishuSettingsView: View {
         }
         .onAppear { homeURLInput = model.homeURL }
 
-        DSSection("左侧固定网页", footer: "固定后的网页会出现在主窗口左侧栏，切走后保留浏览状态；后台超时后自动休眠省内存。") {
+        DSSection("左侧固定网页", footer: "固定后的网页会出现在主窗口左侧栏「飞书知识库」下方，切走后保留浏览状态；后台超时后自动休眠省内存。") {
             if model.pinnedPages.isEmpty {
                 DSRow("还没有固定网页", description: "可在飞书网页顶栏点「固定到左侧」，或直接在这里添加。") {
                     Button("添加固定网页") {

@@ -184,8 +184,29 @@ struct LogStore {
         }) ?? []
     }
 
-    func add(_ submission: Submission) {
-        try? db.pool.write { try submission.insert($0) }
+    @discardableResult
+    func add(_ submission: Submission) -> Int64? {
+        try? db.pool.write { db in
+            try submission.insert(db)
+            return db.lastInsertedRowID
+        }
+    }
+
+    @discardableResult
+    func updateSubmission(id: Int64, taskID: Int, hours: Double, left: Double, work: String, isOvertime: Bool) -> Bool {
+        (try? db.pool.write { db in
+            try db.execute(
+                sql: "UPDATE zentaoSubmission SET taskID = ?, hours = ?, left = ?, work = ?, isOvertime = ? WHERE id = ?",
+                arguments: [taskID, hours, left, work, isOvertime, id]
+            )
+        }) != nil
+    }
+
+    @discardableResult
+    func deleteSubmission(id: Int64) -> Bool {
+        (try? db.pool.write { db in
+            try db.execute(sql: "DELETE FROM zentaoSubmission WHERE id = ?", arguments: [id])
+        }) != nil
     }
 
     func lastTasks() -> [String: Int] {

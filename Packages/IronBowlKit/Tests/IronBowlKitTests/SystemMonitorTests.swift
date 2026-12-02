@@ -17,6 +17,12 @@ import Testing
     let used: UInt64 = 11_200 * 1_024 * 1_024
     let total: UInt64 = 16 * 1_024 * 1_024 * 1_024
     #expect(SystemResourceFormat.memoryPair(used: used, total: total) == "10.9 / 16 GB")
+
+    #expect(SystemResourceFormat.memoryCompact(512 * 1_024) == "512K")
+    #expect(SystemResourceFormat.memoryCompact(256 * 1_024 * 1_024) == "256M")
+    #expect(SystemResourceFormat.memoryCompact(2_500 * 1_024 * 1_024) == "2.4G")
+    #expect(SystemResourceFormat.memoryCompact(16 * 1_024 * 1_024 * 1_024) == "16.0G")
+    #expect(SystemResourceFormat.memoryCompact(128 * 1_024 * 1_024 * 1_024) == "128G")
 }
 
 @Test func systemCPUCalculationHandlesDeltaAndOverflow() {

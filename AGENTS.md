@@ -16,6 +16,11 @@ xcodebuild -project IronBowl.xcodeproj -scheme Calendar -configuration Debug -de
 (pkill -x IronBowlCalendar || true) && sleep 0.5 && open build/DerivedData/Build/Products/Debug/IronBowlCalendar.app
 ```
 
+## 单元测试范围
+
+- 日常功能开发与缺陷修复默认只运行与本次改动直接相关的定向单元测试（例如 `swift test --package-path Packages/<包名> --filter <测试名>`）；纯 UI 布局调整且无对应单元测试时，直接通过 `xcodebuild` 编译验证即可，不默认全量运行整个包或全仓库测试。
+- 仅在修改底层公共基础设施（如数据库迁移、`SettingsStore`、跨模块协议）或发版前，才按需运行对应包的全量测试。
+
 ## 项目文档规范（docs 目录）
 
 - 所有项目文档统一存放在 `docs/` 目录下，并按领域分目录组织，由 `docs/README.md` 作为总索引（保留历史设计清单 `docs/DESIGN.md`）：

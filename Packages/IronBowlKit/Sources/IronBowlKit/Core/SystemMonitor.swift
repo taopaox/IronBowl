@@ -173,6 +173,19 @@ public nonisolated enum SystemResourceFormat {
         }
     }
 
+    /// 紧凑内存格式，适用于侧栏窄条展示（如 `512K`、`256M`、`2.4G`、`16.0G`、`128G`）。
+    public static func memoryCompact(_ bytes: UInt64) -> String {
+        let value = Double(bytes)
+        if value >= gib {
+            let gb = value / gib
+            return gb >= 100 ? String(format: "%.0fG", gb) : String(format: "%.1fG", gb)
+        } else if value >= mib {
+            return String(format: "%.0fM", value / mib)
+        } else {
+            return String(format: "%.0fK", value / kib)
+        }
+    }
+
     public static func memoryPair(used: UInt64, total: UInt64) -> String {
         guard total > 0 else { return memory(used) }
         let usedGB = Double(used) / gib

@@ -43,6 +43,25 @@ struct SchedulerView: View {
                 ])
                 .padding(.leading, sidebarCollapsed ? 38 : 0)
             } actions: {
+                if tab == .tasks {
+                    Menu {
+                        ForEach(HealthReminderPresetKind.builtinPresets) { preset in
+                            let existing = scheduler.tasks.first { $0.id == preset.builtinTaskID }
+                            Button {
+                                activateHealthPreset(preset)
+                            } label: {
+                                if existing?.isEnabled == true {
+                                    Label("\(preset.taskName)（已启用）", systemImage: "checkmark")
+                                } else {
+                                    Label("开启 \(preset.taskName)（每 \(preset.defaultIntervalMinutes) 分钟）", systemImage: preset.systemImage)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("健康预设", systemImage: "heart.text.square")
+                    }
+                    .buttonStyle(.dsSecondary)
+                }
                 if tab == .runs && !scheduler.recentRuns.isEmpty {
                     Button("清空记录") { confirmClearRuns = true }
                         .buttonStyle(.dsSecondary)
@@ -104,6 +123,10 @@ struct SchedulerView: View {
     private var tasksContent: some View {
         metricsBar
 
+        if scheduler.tasks.contains(where: { $0.actionID == TaskScheduler.coreHealthReminderActionID }) {
+            healthQuietStatusBanner
+        }
+
         if scheduler.tasks.isEmpty {
             DSCard {
                 VStack(alignment: .leading, spacing: 10) {
@@ -154,11 +177,15 @@ struct SchedulerView: View {
     private func taskCard(_ task: ScheduledTask) -> some View {
         let action = scheduler.action(id: task.actionID)
         let isRunning = scheduler.runningTaskIDs.contains(task.id)
+        let healthPreset = task.actionID == TaskScheduler.coreHealthReminderActionID
+            ? HealthReminderPresetKind(rawValue: task.parameters["presetKind"] ?? "") ?? .custom
+            : nil
+        let iconName = healthPreset?.systemImage ?? action?.systemImage ?? "clock.badge.questionmark"
 
         return DSCard {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: action?.systemImage ?? "clock.badge.questionmark")
+                    Image(systemName: iconName)
                         .font(DS.font(16))
                         .foregroundStyle(task.isEnabled ? DS.text : DS.textTertiary)
                         .frame(width: 34, height: 34)
@@ -182,6 +209,9 @@ struct SchedulerView: View {
                             if task.actionID == TaskScheduler.coreClockOutReminderActionID,
                                (task.parameters["keepVisible"] ?? "true").lowercased() != "false" {
                                 Tag("常驻不消失", color: DS.warning)
+                            }
+                            if task.actionID == TaskScheduler.coreHealthReminderActionID {
+                                Tag("智能静默", color: DS.success)
                             }
                         }
 
@@ -404,6 +434,24 @@ struct SchedulerView: View {
     }
 
     // MARK: - 辅助
+
+    @ViewBuilder
+    private var healthQuietStatusBanner: some View {
+        let quiet = scheduler.evaluateHealthQuietReason(at: Date())
+        if let quiet {
+            DSBanner(.info, "健康提醒静默感知中（\(quiet.shortBadge)）：\(quiet.summaryText)。")
+        } else {
+            DSBanner(.success, "健康提醒感知状态：当前处于工作时段且无进行中会议，已启用的健康提醒将按计划弹窗。")
+        }
+    }
+
+    private func activateHealthPreset(_ preset: HealthReminderPresetKind) {
+        if let existing = scheduler.tasks.first(where: { $0.id == preset.builtinTaskID }) {
+            scheduler.setEnabled(taskID: existing.id, enabled: true)
+        } else {
+            scheduler.saveTask(preset.makeDefaultTask(isEnabled: true))
+        }
+    }
 
     private func formatUpcomingValue(_ date: Date) -> String {
         if Calendar.current.isDateInToday(date) {

@@ -14,7 +14,8 @@
 
 - `ReminderContent` 包含 `id`、`title`、`message`、`systemImage`、`source`（默认按 `ReminderSource.infer(fromReminderID:)` 推断）、可选跳转目标（`targetPluginID` / `targetSettingsPage`）、`recordInHistory`（默认 `true`，设置页预览可设为 `false`）、`isPersistent`（默认 `false`；为 `true` 时卡片内展示「未确认前常驻显示」标识并强化边框）以及多个 `ReminderAction`（其中 `isPrimary = true` 渲染为 `.dsPrimary` 黑底主按钮，其余渲染为 `.dsSecondary`）。
 - 浮动面板（`ReminderPanelView`）遵循 `DS.card` 与 `DS.border`（常驻面板使用 `DS.borderStrong`）规范，点任意按钮先 `dismiss(id:)`、重排剩余右上角面板、标记历史记录已处理，再执行对应 `action.handler()`；同时监听屏幕参数变化（`didChangeScreenParametersNotification`）重新定位右上角卡片。
-- 系统通知模式下，将各按钮注册为 `UNNotificationCategory` 操作；点击通知本体等价于触发 `isPrimary` 主按钮，并自动将对应历史记录标为已读/已操作。`dismiss(id:)` 会同步清理待投递与已投递的同 `id` 系统通知。
+- `ReminderCenter` 提供 `isPresenting(id:)` 查询指定提醒当前是否正在桌面或系统通知中展示、`updateVisible(_:style:)` 在提醒仍可见时原地刷新内容且保留原历史记录（不重复插入），以及 `dismiss(id:handledActionTitle:)` 在自动消窗时同步将对应历史记录标为已处理与已读。
+- 系统通知模式下，将各按钮注册为 `UNNotificationCategory` 操作；点击通知本体等价于触发 `isPrimary` 主按钮，并自动将对应历史记录标为已读/已操作。`dismiss(id:handledActionTitle:)` 会同步清理待投递与已投递的同 `id` 系统通知。
 
 ## 历史消息持久化与状态管理
 

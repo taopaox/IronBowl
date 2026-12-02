@@ -41,6 +41,7 @@ public final class WebSession {
     @ObservationIgnored private var coordinator: Coordinator?
     @ObservationIgnored private var wakeFallbackTask: Task<Void, Never>?
     @ObservationIgnored private let headlessForTesting: Bool
+    @ObservationIgnored var openExternalURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
     public init(
         id: String,
@@ -212,7 +213,7 @@ public final class WebSession {
         config.applicationNameForUserAgent = "Version/18.4 Safari/605.1.15"
         config.preferences.isElementFullscreenEnabled = true
 
-        let wv = WKWebView(frame: .zero, configuration: config)
+        let wv = IronBowlWebView(frame: .zero, configuration: config)
         wv.allowsBackForwardNavigationGestures = true
         wv.allowsMagnification = true
         wv.isInspectable = true
@@ -336,9 +337,17 @@ public final class WebSession {
             for navigationAction: WKNavigationAction,
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
+            let blocked = session?.blockedSchemes ?? []
+            if let externalURL = WebLinkNavigation.externalURLForCreateWebView(
+                action: navigationAction,
+                webView: webView,
+                blockedSchemes: blocked
+            ) {
+                openExternally(externalURL)
+                return nil
+            }
             if let url = navigationAction.request.url,
-               let scheme = url.scheme?.lowercased(),
-               scheme == "http" || scheme == "https" {
+               WebLinkNavigation.isExternalBrowserURL(url, blockedSchemes: blocked) {
                 webView.load(navigationAction.request)
             }
             return nil
@@ -436,7 +445,17 @@ public final class WebSession {
                 return
             }
             let scheme = url.scheme?.lowercased() ?? ""
-            if let blocked = session?.blockedSchemes, blocked.contains(scheme) {
+            let blocked = session?.blockedSchemes ?? []
+            if blocked.contains(scheme) {
+                decisionHandler(.cancel)
+                return
+            }
+            if let externalURL = WebLinkNavigation.externalURLForNavigation(
+                action: navigationAction,
+                webView: webView,
+                blockedSchemes: blocked
+            ) {
+                openExternally(externalURL)
                 decisionHandler(.cancel)
                 return
             }
@@ -444,10 +463,18 @@ public final class WebSession {
             case "http", "https", "about", "blob", "data":
                 decisionHandler(.allow)
             case "mailto", "tel":
-                NSWorkspace.shared.open(url)
+                openExternally(url)
                 decisionHandler(.cancel)
             default:
                 decisionHandler(.cancel)
+            }
+        }
+
+        private func openExternally(_ url: URL) {
+            if let session {
+                session.openExternalURL(url)
+            } else {
+                NSWorkspace.shared.open(url)
             }
         }
 

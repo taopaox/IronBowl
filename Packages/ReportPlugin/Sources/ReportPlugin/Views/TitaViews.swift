@@ -382,7 +382,7 @@ private struct TitaLoginWebView: NSViewRepresentable {
         config.websiteDataStore = .default()
         config.applicationNameForUserAgent = "Version/18.4 Safari/605.1.15"
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = IronBowlWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         context.coordinator.observe(webView)
@@ -442,9 +442,16 @@ private struct TitaLoginWebView: NSViewRepresentable {
             for navigationAction: WKNavigationAction,
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
+            if let externalURL = WebLinkNavigation.externalURLForCreateWebView(
+                action: navigationAction,
+                webView: webView,
+                blockedSchemes: blockedSchemes
+            ) {
+                NSWorkspace.shared.open(externalURL)
+                return nil
+            }
             if let url = navigationAction.request.url,
-               let scheme = url.scheme?.lowercased(),
-               scheme == "http" || scheme == "https" {
+               WebLinkNavigation.isExternalBrowserURL(url, blockedSchemes: blockedSchemes) {
                 webView.load(navigationAction.request)
             }
             return nil
@@ -461,6 +468,15 @@ private struct TitaLoginWebView: NSViewRepresentable {
                 return
             }
             if blockedSchemes.contains(scheme) {
+                decisionHandler(.cancel)
+                return
+            }
+            if let externalURL = WebLinkNavigation.externalURLForNavigation(
+                action: navigationAction,
+                webView: webView,
+                blockedSchemes: blockedSchemes
+            ) {
+                NSWorkspace.shared.open(externalURL)
                 decisionHandler(.cancel)
                 return
             }

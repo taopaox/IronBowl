@@ -373,3 +373,346 @@ import Testing
     await scheduler.runNow(taskID: task.id)
     scheduler.dismissActiveClockOutReminders()
 }
+
+@MainActor @Test func beforeWorkEndAndClockOutReminderTriggerOnWeekendOvertime() async throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "scheduler-weekend-ot-\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let db = try AppDatabase(url: url, migrations: [])
+    let settings = SettingsStore(database: db)
+    settings[WorkCalendar.weekdaysKey] = [2, 3, 4, 5, 6]
+    settings[WorkCalendar.startKey] = "09:00"
+    settings[WorkCalendar.endKey] = "18:00"
+    settings[WorkCalendar.lunchMinutesKey] = 60
+
+    let workCal = WorkCalendar(database: db, settings: settings)
+    let reminders = ReminderCenter(database: db)
+    let scheduler = TaskScheduler(
+        database: db,
+        settings: settings,
+        workCalendar: workCal,
+        reminders: reminders
+    )
+
+    let cal = Calendar.current
+    // 2026-11-28 为周六
+    let satMorning = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 10, minute: 0))!
+    let clockIn = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 9, minute: 44))!
+    workCal.setClockIn(clockIn, on: satMorning)
+
+    let task = ScheduledTask(
+        id: "weekend.clockout",
+        name: "打卡提醒",
+        actionID: TaskScheduler.coreClockOutReminderActionID,
+        isEnabled: true,
+        schedule: TaskSchedule(kind: .beforeWorkEnd, minutesBeforeWorkEnd: 5),
+        misfirePolicy: .runIfMissedToday,
+        notifyStyle: .cornerCard
+    )
+    scheduler.saveTask(task, now: satMorning)
+
+    // 1. 周六未设置加班：跳过周六，下一次为下周一 11-30 17:55
+    let nextWithoutOT = scheduler.tasks.first(where: { $0.id == task.id })?.nextRunAt
+    #expect(nextWithoutOT == cal.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 17, minute: 55)))
+
+    // 2. 周六设置加班 4h（09:44 + 4h = 13:44 下班），重算后应在周六 13:39 触发
+    workCal.setOvertimeHours(4, on: satMorning)
+    scheduler.recomputeNextRuns(now: satMorning)
+    let expectedFire = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 13, minute: 39))!
+    #expect(scheduler.tasks.first(where: { $0.id == task.id })?.nextRunAt == expectedFire)
+
+    // 3. 到点 tick() 正常触发下班打卡提醒并记录历史
+    scheduler.tick(now: expectedFire.addingTimeInterval(10))
+    try await Task.sleep(for: .milliseconds(150))
+    reminders.dismiss(id: "scheduler.clockout.\(task.id)")
+    #expect(scheduler.recentRuns.first(where: { $0.taskID == task.id })?.status == .succeeded)
+    #expect(reminders.history.contains(where: { $0.reminderID == "scheduler.clockout.\(task.id)" }))
+
+    // 4. 清除加班后重算回下周一
+    workCal.setOvertimeHours(0, on: satMorning)
+    scheduler.recomputeNextRuns(now: satMorning)
+    #expect(scheduler.tasks.first(where: { $0.id == task.id })?.nextRunAt
+        == cal.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 17, minute: 55)))
+}
+
+@MainActor @Test func clockOutReminderAutoDismissesAndCancelsSnoozeWhenOvertimeDefersWorkEnd() async throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "scheduler-ot-dismiss-\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let db = try AppDatabase(url: url, migrations: [])
+    let settings = SettingsStore(database: db)
+    settings[WorkCalendar.weekdaysKey] = [2, 3, 4, 5, 6]
+    settings[WorkCalendar.startKey] = "09:00"
+    settings[WorkCalendar.endKey] = "18:00"
+
+    let workCal = WorkCalendar(database: db, settings: settings)
+    let reminders = ReminderCenter(database: db)
+    var openedOvertimeEditorCount = 0
+    let scheduler = TaskScheduler(
+        database: db,
+        settings: settings,
+        workCalendar: workCal,
+        reminders: reminders,
+        openOvertimeEditor: { openedOvertimeEditorCount += 1 }
+    )
+
+    let cal = Calendar.current
+    // 周三 2026-11-25 17:55 准点触发下班前 5 分钟提醒
+    let wed1750 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 17, minute: 50))!
+    let wed1755 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 17, minute: 55, second: 10))!
+    let wed1756 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 17, minute: 56))!
+    let wed1955 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 19, minute: 55))!
+
+    let task = ScheduledTask(
+        id: "workday.clockout.ot",
+        name: "打卡提醒",
+        actionID: TaskScheduler.coreClockOutReminderActionID,
+        isEnabled: true,
+        schedule: TaskSchedule(kind: .beforeWorkEnd, minutesBeforeWorkEnd: 5),
+        misfirePolicy: .runIfMissedToday,
+        notifyStyle: .cornerCard,
+        parameters: [
+            "title": "下班打卡提醒",
+            "message": "",
+            "keepVisible": "true",
+            "snoozeMinutes": "5",
+        ]
+    )
+    let reminderID = TaskScheduler.clockOutReminderID(for: task.id)
+    scheduler.saveTask(task, now: wed1750)
+
+    // 1. 到 17:55 弹出桌面下班提醒卡片
+    scheduler.tick(now: wed1755)
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(reminders.isPresenting(id: reminderID))
+    #expect(reminders.unreadCount == 1)
+
+    // 2. 未改变当日下班时间的无关重算不会误关卡片
+    scheduler.recomputeNextRuns(now: wed1756)
+    #expect(reminders.isPresenting(id: reminderID))
+
+    // 3. 用户去软件点了今日加班 +2 小时（下班顺延到 20:00）
+    workCal.setOvertimeHours(2.0, on: wed1756)
+    scheduler.recomputeNextRuns(now: wed1756)
+
+    // 旧桌面卡片应立即消失、历史标记为已处理，且下次触发时间顺延到 19:55
+    #expect(!reminders.isPresenting(id: reminderID))
+    #expect(reminders.unreadCount == 0)
+    #expect(reminders.history.first?.handledActionTitle == "已设加班，顺延至 20:00")
+    #expect(scheduler.tasks.first(where: { $0.id == task.id })?.nextRunAt == wed1955)
+
+    // 4. 到了新下班前 5 分钟（19:55）会再次触发提醒
+    scheduler.tick(now: wed1955.addingTimeInterval(10))
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(reminders.isPresenting(id: reminderID))
+    #expect(reminders.history.first?.message.contains("20:00") == true)
+
+    // 5. 若用户先点「5 分钟后」延后，再把加班从 2h 改到 3h（21:00），延后定时器应被自动取消
+    let content = scheduler.makeClockOutReminderContent(
+        taskID: task.id,
+        title: "下班打卡提醒",
+        customMessage: "",
+        resolvedMessage: "test",
+        keepVisible: true,
+        snoozeMinutes: 5,
+        configuredStyle: .cornerCard
+    )
+    let snoozeAction = try #require(content.actions.first(where: { $0.id == "snooze" }))
+    let overtimeAction = try #require(content.actions.first(where: { $0.id == "overtime" }))
+    #expect(content.actions.map(\.id) == ["snooze", "overtime", "done"])
+
+    reminders.dismiss(id: reminderID)
+    snoozeAction.handler()
+    #expect(scheduler.hasPendingSnoozeReminder(taskID: task.id))
+
+    let wed1956 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 19, minute: 56))!
+    workCal.setOvertimeHours(3.0, on: wed1956)
+    scheduler.recomputeNextRuns(now: wed1956)
+    #expect(!scheduler.hasPendingSnoozeReminder(taskID: task.id))
+    #expect(scheduler.tasks.first(where: { $0.id == task.id })?.nextRunAt
+        == cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 20, minute: 55)))
+
+    // 6. 点击卡片上的「我要加班」会触发打开加班设置回调并取消延后
+    snoozeAction.handler()
+    #expect(scheduler.hasPendingSnoozeReminder(taskID: task.id))
+    overtimeAction.handler()
+    #expect(openedOvertimeEditorCount == 1)
+    #expect(!scheduler.hasPendingSnoozeReminder(taskID: task.id))
+}
+
+@MainActor @Test func clockOutReminderRefreshesInWindowAndDismissesWhenWeekendOvertimeCleared() async throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "scheduler-ot-edge-\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let db = try AppDatabase(url: url, migrations: [])
+    let settings = SettingsStore(database: db)
+    settings[WorkCalendar.weekdaysKey] = [2, 3, 4, 5, 6]
+    settings[WorkCalendar.startKey] = "09:00"
+    settings[WorkCalendar.endKey] = "18:00"
+
+    let workCal = WorkCalendar(database: db, settings: settings)
+    let reminders = ReminderCenter(database: db)
+    let scheduler = TaskScheduler(
+        database: db,
+        settings: settings,
+        workCalendar: workCal,
+        reminders: reminders
+    )
+
+    let cal = Calendar.current
+    // 场景 A：已过 18:00 到 18:27 才补设 +0.5h（新下班 18:30，触发点 18:25 <= 18:27），卡片保留并原地刷新不新增历史
+    let wed1755 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 17, minute: 55))!
+    let wed1827 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 18, minute: 27))!
+    let task = ScheduledTask(
+        id: "edge.clockout",
+        name: "打卡提醒",
+        actionID: TaskScheduler.coreClockOutReminderActionID,
+        isEnabled: true,
+        schedule: TaskSchedule(kind: .beforeWorkEnd, minutesBeforeWorkEnd: 5),
+        notifyStyle: .cornerCard
+    )
+    let reminderID = TaskScheduler.clockOutReminderID(for: task.id)
+    scheduler.saveTask(task, now: wed1755.addingTimeInterval(-60))
+
+    await scheduler.runNow(taskID: task.id, now: wed1755)
+    #expect(reminders.isPresenting(id: reminderID))
+    #expect(reminders.history.count == 1)
+
+    workCal.setOvertimeHours(0.5, on: wed1827)
+    scheduler.recomputeNextRuns(now: wed1827)
+    #expect(reminders.isPresenting(id: reminderID))
+    #expect(reminders.history.count == 1)
+    reminders.dismiss(id: reminderID)
+
+    // 场景 B：周六设加班触发提醒后取消加班，活跃提醒应立即关闭并标为已处理
+    let sat1339 = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 13, minute: 39))!
+    let sat0944 = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 9, minute: 44))!
+    workCal.setClockIn(sat0944, on: sat1339)
+    workCal.setOvertimeHours(4.0, on: sat1339)
+    await scheduler.runNow(taskID: task.id, now: sat1339)
+    #expect(reminders.isPresenting(id: reminderID))
+
+    workCal.setOvertimeHours(0, on: sat1339)
+    scheduler.recomputeNextRuns(now: sat1339.addingTimeInterval(60))
+    #expect(!reminders.isPresenting(id: reminderID))
+    #expect(reminders.history.first?.handledActionTitle == "今日已无下班安排")
+}
+
+@MainActor @Test func healthReminderSilencesForNonWorkdayMeetingsClockOutAndWorkHours() async throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "scheduler-health-\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let db = try AppDatabase(url: url, migrations: [])
+    let settings = SettingsStore(database: db)
+    settings[WorkCalendar.weekdaysKey] = [2, 3, 4, 5, 6]
+    settings[WorkCalendar.startKey] = "09:00"
+    settings[WorkCalendar.endKey] = "18:00"
+    settings[WorkCalendar.flexMinutesKey] = 0
+
+    let workCal = WorkCalendar(database: db, settings: settings)
+    let reminders = ReminderCenter(database: db)
+    let cal = Calendar.current
+
+    let wed1000 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 10, minute: 0))!
+    let wed1030 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 10, minute: 30))!
+    var ongoingMeeting: MeetingEvent? = MeetingEvent(
+        id: "m1",
+        title: "需求评审会",
+        startDate: wed1000.addingTimeInterval(-600),
+        endDate: wed1030
+    )
+
+    let scheduler = TaskScheduler(
+        database: db,
+        settings: settings,
+        workCalendar: workCal,
+        reminders: reminders,
+        ongoingMeetingProvider: { _ in ongoingMeeting }
+    )
+
+    let waterTask = HealthReminderPresetKind.water.makeDefaultTask(isEnabled: true)
+    let reminderID = TaskScheduler.healthReminderID(for: waterTask.id)
+
+    // 1. 会议进行中：evaluateHealthQuietReason 返回 .inMeeting，定时触发静默跳过不弹窗
+    let quiet1 = scheduler.evaluateHealthQuietReason(at: wed1000)
+    #expect(quiet1 == .inMeeting(title: "需求评审会", endDate: wed1030))
+
+    var dueTask = waterTask
+    dueTask.nextRunAt = wed1000
+    scheduler.saveTask(dueTask, now: wed1000.addingTimeInterval(-3600))
+    // 手动修正 nextRunAt 为 wed1000 以验证定时 tick
+    var storedTask = try #require(scheduler.tasks.first(where: { $0.id == waterTask.id }))
+    storedTask.nextRunAt = wed1000
+    TaskSchedulerStore(db: db).saveTask(storedTask)
+    scheduler.recomputeNextRuns(now: wed1000.addingTimeInterval(-60))
+    // 直接使用 interval 任务设到 1 分钟前再 tick
+    storedTask.nextRunAt = wed1000
+    storedTask.lastFiredSlot = nil
+    TaskSchedulerStore(db: db).saveTask(storedTask)
+
+    // 2. 上班前 / 下班后非工作时段静默
+    ongoingMeeting = nil
+    let wed0830 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 8, minute: 30))!
+    let wed1830 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 18, minute: 30))!
+    if case .outsideWorkHours = scheduler.evaluateHealthQuietReason(at: wed0830) {
+    } else {
+        Issue.record("预期上班前处于非工作时段静默")
+    }
+    if case .outsideWorkHours = scheduler.evaluateHealthQuietReason(at: wed1830) {
+    } else {
+        Issue.record("预期下班后处于非工作时段静默")
+    }
+
+    // 3. 休息日未加班静默，设置休息日加班并在加班窗口内允许提醒
+    let sat1000 = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 10, minute: 0))!
+    if case .nonWorkday = scheduler.evaluateHealthQuietReason(at: sat1000) {
+    } else {
+        Issue.record("预期周末未加班自动静默")
+    }
+    workCal.setOvertimeHours(4.0, on: sat1000)
+    #expect(scheduler.evaluateHealthQuietReason(at: sat1000) == nil)
+
+    // 4. 检测到已打下班卡：立即静默，且关闭活跃健康提醒
+    let wed1750 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 17, minute: 50))!
+    let wed1755 = cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 17, minute: 55))!
+    workCal.saveAttendance(AttendanceRecord(
+        date: WorkCalendar.dayString(wed1750),
+        clockIn: cal.date(from: DateComponents(year: 2026, month: 11, day: 25, hour: 9, minute: 0)),
+        clockOut: wed1750
+    ), notifyExternal: false)
+    #expect(scheduler.evaluateHealthQuietReason(at: wed1755) == .clockedOut(at: wed1750))
+
+    // 5. 手动试跑在静默期也允许强制预览，并在执行详情标明当前静默状态；收到下班卡通知可自动消卡
+    await scheduler.runNow(taskID: waterTask.id, now: wed1755)
+    #expect(reminders.isPresenting(id: reminderID))
+    let manualRun = scheduler.recentRuns.first(where: { $0.taskID == waterTask.id })
+    #expect(manualRun?.status == .succeeded)
+    #expect(manualRun?.detail.contains("手动试跑已强制预览") == true)
+
+    scheduler.dismissActiveClockOutReminders()
+    #expect(!reminders.isPresenting(id: reminderID))
+
+    // 6. 正常工作时段且无会议、无下班卡时：evaluateHealthQuietReason 返回 nil，action 定时触发正常弹窗
+    let thu1430 = cal.date(from: DateComponents(year: 2026, month: 11, day: 26, hour: 14, minute: 30))!
+    #expect(scheduler.evaluateHealthQuietReason(at: thu1430) == nil)
+    let healthAction = try #require(scheduler.action(id: TaskScheduler.coreHealthReminderActionID))
+    let dueCtx = ScheduledTaskExecutionContext(
+        task: waterTask,
+        trigger: .scheduled,
+        scheduledFor: thu1430,
+        now: thu1430,
+        parameters: waterTask.parameters
+    )
+    let normalOutcome = await healthAction.execute(dueCtx)
+    #expect(normalOutcome.status == .succeeded)
+    #expect(reminders.isPresenting(id: reminderID))
+    reminders.dismiss(id: reminderID)
+
+    // 7. 定时触发遇到会议中时，返回 .skipped 且不弹窗
+    ongoingMeeting = MeetingEvent(
+        id: "m2",
+        title: "周会",
+        startDate: thu1430.addingTimeInterval(-300),
+        endDate: thu1430.addingTimeInterval(1500)
+    )
+    let quietOutcome = await healthAction.execute(dueCtx)
+    #expect(quietOutcome.status == .skipped)
+    #expect(quietOutcome.summary.contains("周会"))
+    #expect(!reminders.isPresenting(id: reminderID))
+}

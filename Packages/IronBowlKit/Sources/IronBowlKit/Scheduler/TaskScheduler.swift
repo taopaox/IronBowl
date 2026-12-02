@@ -13,18 +13,193 @@ public nonisolated enum DueDecision: Sendable, Equatable {
     case fire(trigger: TaskTrigger, scheduledFor: Date, slotKey: String, nextRunAt: Date?)
 }
 
+/// 健康节律提醒预设类型。
+public nonisolated enum HealthReminderPresetKind: String, Codable, Sendable, CaseIterable, Identifiable {
+    case water
+    case stretch
+    case eyeCare
+    case custom
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .water: "喝水补水"
+        case .stretch: "站立拉伸"
+        case .eyeCare: "护眼远眺"
+        case .custom: "自定义健康提醒"
+        }
+    }
+
+    public var taskName: String {
+        switch self {
+        case .water: "喝水提醒"
+        case .stretch: "站立拉伸"
+        case .eyeCare: "护眼远眺"
+        case .custom: "健康提醒"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .water: "drop.fill"
+        case .stretch: "figure.walk"
+        case .eyeCare: "eye"
+        case .custom: "heart.circle.fill"
+        }
+    }
+
+    public var defaultIntervalMinutes: Int {
+        switch self {
+        case .water: 60
+        case .stretch: 90
+        case .eyeCare: 45
+        case .custom: 60
+        }
+    }
+
+    public var defaultTitle: String {
+        switch self {
+        case .water: "喝水时间"
+        case .stretch: "站起来拉伸一下"
+        case .eyeCare: "远眺护眼 20 秒"
+        case .custom: "健康休息一下"
+        }
+    }
+
+    public var defaultMessage: String {
+        switch self {
+        case .water: "工作 1 小时啦，喝几口温水润润嗓子，顺便活动下肩颈。"
+        case .stretch: "久坐辛苦了，站起来走动 2 分钟、伸个懒腰放松腰背。"
+        case .eyeCare: "视线离开屏幕，看看窗外 6 米以外的远景 20 秒，眨眨眼缓解干涩。"
+        case .custom: "工作再忙也别忘了照顾身体，短暂休息一下吧。"
+        }
+    }
+
+    public var builtinTaskID: String {
+        switch self {
+        case .water: TaskScheduler.defaultHealthWaterTaskID
+        case .stretch: TaskScheduler.defaultHealthStretchTaskID
+        case .eyeCare: TaskScheduler.defaultHealthEyeCareTaskID
+        case .custom: UUID().uuidString
+        }
+    }
+
+    public static var builtinPresets: [HealthReminderPresetKind] {
+        [.water, .stretch, .eyeCare]
+    }
+
+    public func makeDefaultTask(isEnabled: Bool = false) -> ScheduledTask {
+        ScheduledTask(
+            id: builtinTaskID,
+            name: taskName,
+            actionID: TaskScheduler.coreHealthReminderActionID,
+            isEnabled: isEnabled,
+            schedule: TaskSchedule(kind: .interval, intervalMinutes: defaultIntervalMinutes),
+            misfirePolicy: .skip,
+            notifyPolicy: .onSuccessAndFailure,
+            notifyStyle: .cornerCard,
+            parameters: [
+                "presetKind": rawValue,
+                "title": defaultTitle,
+                "message": defaultMessage,
+                "onlyDuringWorkHours": "true",
+                "skipWhenClockedOut": "true",
+                "skipDuringMeeting": "true",
+                "snoozeMinutes": "10",
+            ]
+        )
+    }
+}
+
+/// 健康提醒静默跳过原因。
+public nonisolated enum HealthReminderQuietReason: Sendable, Equatable {
+    case nonWorkday(label: String)
+    case clockedOut(at: Date)
+    case outsideWorkHours(detail: String)
+    case inMeeting(title: String, endDate: Date)
+
+    public var shortBadge: String {
+        switch self {
+        case .nonWorkday: "休息日"
+        case .clockedOut: "已打下班卡"
+        case .outsideWorkHours: "非工作时段"
+        case .inMeeting: "会议中"
+        }
+    }
+
+    public var summaryText: String {
+        switch self {
+        case .nonWorkday(let label):
+            "当前为\(label)且未安排加班，已自动静默"
+        case .clockedOut(let at):
+            "已检测到下班打卡（\(WorkCalendar.hmText(at))），已自动静默"
+        case .outsideWorkHours(let detail):
+            "\(detail)，已自动静默"
+        case .inMeeting(let title, let endDate):
+            "当前正在进行会议《\(title)》（至 \(WorkCalendar.hmText(endDate))），已自动静默"
+        }
+    }
+}
+
+/// 健康提醒智能静默选项。
+public nonisolated struct HealthQuietOptions: Sendable, Equatable {
+    public var onlyDuringWorkHours: Bool
+    public var skipWhenClockedOut: Bool
+    public var skipDuringMeeting: Bool
+
+    public init(
+        onlyDuringWorkHours: Bool = true,
+        skipWhenClockedOut: Bool = true,
+        skipDuringMeeting: Bool = true
+    ) {
+        self.onlyDuringWorkHours = onlyDuringWorkHours
+        self.skipWhenClockedOut = skipWhenClockedOut
+        self.skipDuringMeeting = skipDuringMeeting
+    }
+}
+
 /// 通用定时任务调度引擎（仅主工作台启动，独立版应用不启动定时器）。
 @Observable
 public final class TaskScheduler {
     public nonisolated static let coreReminderActionID = "core.reminder"
     public nonisolated static let coreClockOutReminderActionID = "core.clockOutReminder"
+    public nonisolated static let coreHealthReminderActionID = "core.healthReminder"
     public nonisolated static let coreShellActionID = "core.shell"
     public nonisolated static let defaultClockOutReminderTaskID = "builtin.core.clockOutReminder"
+    public nonisolated static let defaultHealthWaterTaskID = "builtin.core.health.water"
+    public nonisolated static let defaultHealthStretchTaskID = "builtin.core.health.stretch"
+    public nonisolated static let defaultHealthEyeCareTaskID = "builtin.core.health.eyeCare"
     public nonisolated static let schedulerPluginID = "scheduler"
 
     /// 勾选「常驻不消失」时，若原本设为系统通知，强制改用右上角浮动卡片以确保不点不消失。
     public nonisolated static func resolveClockOutStyle(configured: ReminderStyle, keepVisible: Bool) -> ReminderStyle {
         (keepVisible && configured == .system) ? .cornerCard : configured
+    }
+
+    public nonisolated static func clockOutReminderID(for taskID: String) -> String {
+        "scheduler.clockout.\(taskID)"
+    }
+
+    public nonisolated static func healthReminderID(for taskID: String) -> String {
+        "scheduler.health.\(taskID)"
+    }
+
+    private struct ClockOutSession {
+        let sessionDate: Date
+        let workEnd: Date
+        let offWorkText: String
+    }
+
+    private struct ActiveClockOutContext {
+        let taskID: String
+        let title: String
+        let customMessage: String
+        let keepVisible: Bool
+        let snoozeMinutes: Int
+        let configuredStyle: ReminderStyle
+        var targetWorkEnd: Date?
+        var lastMessage: String
     }
 
     @ObservationIgnored private let store: TaskSchedulerStore
@@ -33,10 +208,13 @@ public final class TaskScheduler {
     @ObservationIgnored private let reminders: ReminderCenter
     @ObservationIgnored private let openPlugin: (String) -> Void
     @ObservationIgnored private let openSettings: (String?) -> Void
+    @ObservationIgnored private let openOvertimeEditor: (() -> Void)?
+    @ObservationIgnored private let ongoingMeetingProvider: (@MainActor (Date) -> MeetingEvent?)?
 
     @ObservationIgnored nonisolated(unsafe) private var timer: Timer?
     @ObservationIgnored nonisolated(unsafe) private var wakeObserver: NSObjectProtocol?
     @ObservationIgnored nonisolated(unsafe) private var snoozeTimers: [String: Timer] = [:]
+    @ObservationIgnored private var activeClockOutContexts: [String: ActiveClockOutContext] = [:]
     @ObservationIgnored private var actionsByID: [String: ScheduledTaskAction] = [:]
 
     public private(set) var tasks: [ScheduledTask] = []
@@ -54,7 +232,9 @@ public final class TaskScheduler {
         workCalendar: WorkCalendar,
         reminders: ReminderCenter,
         openPlugin: @escaping (String) -> Void = { _ in },
-        openSettings: @escaping (String?) -> Void = { _ in }
+        openSettings: @escaping (String?) -> Void = { _ in },
+        openOvertimeEditor: (() -> Void)? = nil,
+        ongoingMeetingProvider: (@MainActor (Date) -> MeetingEvent?)? = nil
     ) {
         self.store = TaskSchedulerStore(db: database)
         self.settings = settings
@@ -62,6 +242,8 @@ public final class TaskScheduler {
         self.reminders = reminders
         self.openPlugin = openPlugin
         self.openSettings = openSettings
+        self.openOvertimeEditor = openOvertimeEditor
+        self.ongoingMeetingProvider = ongoingMeetingProvider
 
         store.markInterruptedRunsFailed(at: Date())
         tasks = store.allTasks()
@@ -114,6 +296,7 @@ public final class TaskScheduler {
             snoozeTimer.invalidate()
         }
         snoozeTimers.removeAll()
+        activeClockOutContexts.removeAll()
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil
@@ -226,7 +409,7 @@ public final class TaskScheduler {
         register(action: ScheduledTaskAction(
             id: Self.coreClockOutReminderActionID,
             title: "下班打卡提醒",
-            subtitle: "到点弹出常驻桌面的下班打卡提醒卡片，点「已打卡」或「稍后提醒」前不会自动消失。",
+            subtitle: "到点弹出常驻桌面的下班打卡提醒卡片，支持「已打卡」「我要加班」与稍后提醒；设置加班后自动关闭旧提醒并按新下班时间重排。",
             pluginID: nil,
             systemImage: "clock.badge.exclamationmark",
             defaultName: "打卡提醒",
@@ -283,6 +466,118 @@ public final class TaskScheduler {
             return .succeeded(
                 summary: "已弹出打卡提醒：\(resolvedTitle)",
                 detail: resolvedMessage,
+                shouldNotifyOverride: false
+            )
+        })
+
+        register(action: ScheduledTaskAction(
+            id: Self.coreHealthReminderActionID,
+            title: "智能健康提醒",
+            subtitle: "定时提醒喝水、站立拉伸或远眺护眼；自动感知会议中、非工作日及下班打卡状态，不打扰休息与开会。",
+            pluginID: nil,
+            systemImage: "heart.text.square",
+            defaultName: "健康提醒",
+            parameterSpecs: [
+                ScheduledActionParameterSpec(
+                    key: "presetKind",
+                    title: "健康预设",
+                    description: "切换预设时会自动填充推荐标题、文案与默认间隔。",
+                    kind: .choice(HealthReminderPresetKind.allCases.map {
+                        ScheduledActionParameterSpec.Choice(
+                            value: $0.rawValue,
+                            title: $0.displayName,
+                            subtitle: $0 == .custom ? nil : "推荐每 \($0.defaultIntervalMinutes) 分钟"
+                        )
+                    }),
+                    defaultValue: HealthReminderPresetKind.water.rawValue
+                ),
+                ScheduledActionParameterSpec(
+                    key: "title",
+                    title: "提醒标题",
+                    description: nil,
+                    kind: .text(placeholder: "例如：喝水时间"),
+                    defaultValue: HealthReminderPresetKind.water.defaultTitle
+                ),
+                ScheduledActionParameterSpec(
+                    key: "message",
+                    title: "提醒内容",
+                    description: nil,
+                    kind: .multiline(placeholder: "输入健康休息建议"),
+                    defaultValue: HealthReminderPresetKind.water.defaultMessage
+                ),
+                ScheduledActionParameterSpec(
+                    key: "onlyDuringWorkHours",
+                    title: "仅工作时段提醒",
+                    description: "非工作日（未设加班）以及上班前、下班后自动静默不打扰。",
+                    kind: .bool,
+                    defaultValue: "true"
+                ),
+                ScheduledActionParameterSpec(
+                    key: "skipWhenClockedOut",
+                    title: "已打下班卡后静默",
+                    description: "检测到今日钉钉已打下班卡后自动跳过并关闭已有提醒。",
+                    kind: .bool,
+                    defaultValue: "true"
+                ),
+                ScheduledActionParameterSpec(
+                    key: "skipDuringMeeting",
+                    title: "开会中自动静默",
+                    description: "结合万年历同步的系统/钉钉会议日程，开会期间不尴尬弹窗。",
+                    kind: .bool,
+                    defaultValue: "true"
+                ),
+                ScheduledActionParameterSpec(
+                    key: "snoozeMinutes",
+                    title: "稍后提醒间隔",
+                    description: "点击「N 分钟后」延后提醒，到点前若进入会议或已下班会自动取消。",
+                    kind: .int(min: 5, max: 30, step: 5, unit: "分钟"),
+                    defaultValue: "10"
+                ),
+            ]
+        ) { [weak self] ctx in
+            guard let self else {
+                return .failed(summary: "调度器不可用", detail: "TaskScheduler 已释放。")
+            }
+            let presetKind = HealthReminderPresetKind(rawValue: ctx.string("presetKind")) ?? .water
+            let rawTitle = ctx.string("title", default: presetKind.defaultTitle).trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTitle = rawTitle.isEmpty ? (ctx.task.name.isEmpty ? presetKind.defaultTitle : ctx.task.name) : rawTitle
+            let rawMessage = ctx.string("message", default: presetKind.defaultMessage).trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedMessage = rawMessage.isEmpty ? presetKind.defaultMessage : rawMessage
+            let options = HealthQuietOptions(
+                onlyDuringWorkHours: ctx.bool("onlyDuringWorkHours", default: true),
+                skipWhenClockedOut: ctx.bool("skipWhenClockedOut", default: true),
+                skipDuringMeeting: ctx.bool("skipDuringMeeting", default: true)
+            )
+            let snoozeMinutes = min(30, max(5, ctx.int("snoozeMinutes", default: 10)))
+
+            let quietReason = self.evaluateHealthQuietReason(at: ctx.now, options: options)
+            if ctx.trigger != .manual, let quietReason {
+                self.cancelSnoozeReminder(taskID: ctx.task.id)
+                self.reminders.dismiss(id: Self.healthReminderID(for: ctx.task.id))
+                return .skipped(
+                    summary: quietReason.summaryText,
+                    detail: "触发规则：\(ctx.task.schedule.summaryText)\n静默原因：\(quietReason.summaryText)",
+                    shouldNotifyOverride: false
+                )
+            }
+
+            self.cancelSnoozeReminder(taskID: ctx.task.id)
+            self.presentHealthReminder(
+                taskID: ctx.task.id,
+                presetKind: presetKind,
+                title: resolvedTitle,
+                message: resolvedMessage,
+                options: options,
+                snoozeMinutes: snoozeMinutes,
+                style: ctx.task.notifyStyle
+            )
+            var detail = resolvedMessage
+            if ctx.trigger == .manual, let quietReason {
+                detail += "\n\n（手动试跑已强制预览；当前实际处于「\(quietReason.summaryText)」，自动定时触发时将自动静默。）"
+            }
+            return .succeeded(
+                summary: "已发送健康提醒：\(resolvedTitle)",
+                detail: detail,
                 shouldNotifyOverride: false
             )
         })
@@ -355,18 +650,106 @@ public final class TaskScheduler {
         })
     }
 
+    private func activeClockOutSession(at now: Date, calendar: Calendar = .current) -> ClockOutSession? {
+        let startOfToday = calendar.startOfDay(for: now)
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: startOfToday),
+           workCalendar.hasActiveWorkSchedule(on: yesterday),
+           let yEnd = workCalendar.effectiveWorkEnd(on: yesterday),
+           calendar.isDate(yEnd, inSameDayAs: now) {
+            let stillInYesterdayWindow = now <= yEnd.addingTimeInterval(4 * 3600)
+            let todayHasSchedule = workCalendar.hasActiveWorkSchedule(on: now)
+            if stillInYesterdayWindow || !todayHasSchedule {
+                let text = calendar.isDate(yEnd, inSameDayAs: now)
+                    ? WorkCalendar.hmText(yEnd)
+                    : "次日 \(WorkCalendar.hmText(yEnd))"
+                return ClockOutSession(sessionDate: yesterday, workEnd: yEnd, offWorkText: text)
+            }
+        }
+        if workCalendar.hasActiveWorkSchedule(on: now),
+           let end = workCalendar.effectiveWorkEnd(on: now) {
+            let text = calendar.isDate(end, inSameDayAs: now)
+                ? WorkCalendar.hmText(end)
+                : "次日 \(WorkCalendar.hmText(end))"
+            return ClockOutSession(sessionDate: now, workEnd: end, offWorkText: text)
+        }
+        return nil
+    }
+
     private func buildClockOutMessage(customMessage: String, now: Date) -> String {
         let trimmed = customMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
-        if let end = workCalendar.effectiveWorkEnd(on: now),
-           let offWorkText = workCalendar.offWorkTimeText(on: now) {
-            let remainingMinutes = Int(ceil(end.timeIntervalSince(now) / 60))
+        if let session = activeClockOutSession(at: now) {
+            let remainingMinutes = Int(ceil(session.workEnd.timeIntervalSince(now) / 60))
+            let isOvertime = workCalendar.overtimeHours(on: session.sessionDate) > 0
             if remainingMinutes > 0 {
-                return "距离今日下班（\(offWorkText)）还有约 \(remainingMinutes) 分钟，请记得下班打卡。"
+                return isOvertime
+                    ? "距离今日加班下班（\(session.offWorkText)）还有约 \(remainingMinutes) 分钟，请记得下班打卡。"
+                    : "距离今日下班（\(session.offWorkText)）还有约 \(remainingMinutes) 分钟，请记得下班打卡。"
             }
-            return "已到今日下班时间（\(offWorkText)），别忘了下班打卡！"
+            return isOvertime
+                ? "已到今日加班下班时间（\(session.offWorkText)），别忘了下班打卡！"
+                : "已到今日下班时间（\(session.offWorkText)），别忘了下班打卡！"
         }
         return "快到下班时间了，请记得下班打卡。"
+    }
+
+    func makeClockOutReminderContent(
+        taskID: String,
+        title: String,
+        customMessage: String,
+        resolvedMessage: String,
+        keepVisible: Bool,
+        snoozeMinutes: Int,
+        configuredStyle: ReminderStyle
+    ) -> ReminderContent {
+        let resolvedStyle = Self.resolveClockOutStyle(configured: configuredStyle, keepVisible: keepVisible)
+        var actions: [ReminderAction] = [
+            ReminderAction(id: "snooze", title: "\(snoozeMinutes) 分钟后") { [weak self] in
+                self?.scheduleSnoozeReminder(taskID: taskID, minutes: snoozeMinutes) { [weak self] in
+                    guard let self else { return }
+                    let current = Date()
+                    if let session = self.activeClockOutSession(at: current),
+                       self.workCalendar.clockOut(on: session.sessionDate) != nil {
+                        self.activeClockOutContexts.removeValue(forKey: taskID)
+                        return
+                    }
+                    _ = self.presentClockOutReminder(
+                        taskID: taskID,
+                        title: title,
+                        customMessage: customMessage,
+                        keepVisible: keepVisible,
+                        snoozeMinutes: snoozeMinutes,
+                        configuredStyle: configuredStyle,
+                        now: current
+                    )
+                }
+            },
+        ]
+        if openOvertimeEditor != nil {
+            actions.append(
+                ReminderAction(id: "overtime", title: "我要加班") { [weak self] in
+                    self?.cancelSnoozeReminder(taskID: taskID)
+                    self?.activeClockOutContexts.removeValue(forKey: taskID)
+                    self?.openOvertimeEditor?()
+                }
+            )
+        }
+        actions.append(
+            ReminderAction(id: "done", title: "已打卡", isPrimary: true) { [weak self] in
+                self?.cancelSnoozeReminder(taskID: taskID)
+                self?.activeClockOutContexts.removeValue(forKey: taskID)
+            }
+        )
+        return ReminderContent(
+            id: Self.clockOutReminderID(for: taskID),
+            title: title,
+            message: resolvedMessage,
+            systemImage: "clock.badge.exclamationmark",
+            source: .scheduler,
+            targetPluginID: Self.schedulerPluginID,
+            isPersistent: resolvedStyle != .system,
+            actions: actions
+        )
     }
 
     private func presentClockOutReminder(
@@ -380,35 +763,31 @@ public final class TaskScheduler {
     ) -> String {
         let resolvedMessage = buildClockOutMessage(customMessage: customMessage, now: now)
         let resolvedStyle = Self.resolveClockOutStyle(configured: configuredStyle, keepVisible: keepVisible)
-        let content = ReminderContent(
-            id: "scheduler.clockout.\(taskID)",
+        let content = makeClockOutReminderContent(
+            taskID: taskID,
             title: title,
-            message: resolvedMessage,
-            systemImage: "clock.badge.exclamationmark",
-            source: .scheduler,
-            targetPluginID: Self.schedulerPluginID,
-            isPersistent: resolvedStyle != .system,
-            actions: [
-                ReminderAction(id: "snooze", title: "\(snoozeMinutes) 分钟后再提醒") { [weak self] in
-                    self?.scheduleSnoozeReminder(taskID: taskID, minutes: snoozeMinutes) { [weak self] in
-                        guard let self else { return }
-                        _ = self.presentClockOutReminder(
-                            taskID: taskID,
-                            title: title,
-                            customMessage: customMessage,
-                            keepVisible: keepVisible,
-                            snoozeMinutes: snoozeMinutes,
-                            configuredStyle: configuredStyle
-                        )
-                    }
-                },
-                ReminderAction(id: "done", title: "已打卡", isPrimary: true) { [weak self] in
-                    self?.cancelSnoozeReminder(taskID: taskID)
-                },
-            ]
+            customMessage: customMessage,
+            resolvedMessage: resolvedMessage,
+            keepVisible: keepVisible,
+            snoozeMinutes: snoozeMinutes,
+            configuredStyle: configuredStyle
+        )
+        activeClockOutContexts[taskID] = ActiveClockOutContext(
+            taskID: taskID,
+            title: title,
+            customMessage: customMessage,
+            keepVisible: keepVisible,
+            snoozeMinutes: snoozeMinutes,
+            configuredStyle: configuredStyle,
+            targetWorkEnd: activeClockOutSession(at: now)?.workEnd,
+            lastMessage: resolvedMessage
         )
         reminders.show(content, style: resolvedStyle)
         return resolvedMessage
+    }
+
+    func hasPendingSnoozeReminder(taskID: String) -> Bool {
+        snoozeTimers[taskID] != nil
     }
 
     private func scheduleSnoozeReminder(taskID: String, minutes: Int, show: @escaping @MainActor () -> Void) {
@@ -428,11 +807,173 @@ public final class TaskScheduler {
         snoozeTimers.removeValue(forKey: taskID)?.invalidate()
     }
 
-    /// 检测到钉钉已打下班卡时，自动消除所有正在桌面上显示或延后中的下班打卡提醒。
+    // MARK: - 智能健康提醒静默感知与弹窗
+
+    /// 评估当前时刻是否应静默健康提醒；返回 `nil` 表示可正常弹出。
+    public func evaluateHealthQuietReason(
+        at now: Date = Date(),
+        options: HealthQuietOptions = HealthQuietOptions()
+    ) -> HealthReminderQuietReason? {
+        let activeSession = activeClockOutSession(at: now)
+        let sessionDate = activeSession?.sessionDate ?? now
+        let hasSchedule = activeSession != nil || workCalendar.hasActiveWorkSchedule(on: now)
+
+        if options.onlyDuringWorkHours, !hasSchedule {
+            let label = workCalendar.dayInfo(now).name ?? "休息日"
+            return .nonWorkday(label: label)
+        }
+
+        if options.skipWhenClockedOut,
+           let clockOut = workCalendar.clockOut(on: sessionDate),
+           now >= clockOut {
+            return .clockedOut(at: clockOut)
+        }
+
+        if options.onlyDuringWorkHours {
+            if let workStart = workCalendar.workStart(on: sessionDate), now < workStart {
+                return .outsideWorkHours(detail: "尚未到上班时间（\(WorkCalendar.hmText(workStart))）")
+            }
+            if let workEnd = workCalendar.effectiveWorkEnd(on: sessionDate), now > workEnd {
+                return .outsideWorkHours(detail: "已过下班时间（\(WorkCalendar.hmText(workEnd))）")
+            }
+        }
+
+        if options.skipDuringMeeting, let meeting = ongoingMeetingProvider?(now) {
+            return .inMeeting(title: meeting.title, endDate: meeting.endDate)
+        }
+
+        return nil
+    }
+
+    private func presentHealthReminder(
+        taskID: String,
+        presetKind: HealthReminderPresetKind,
+        title: String,
+        message: String,
+        options: HealthQuietOptions,
+        snoozeMinutes: Int,
+        style: ReminderStyle
+    ) {
+        let content = ReminderContent(
+            id: Self.healthReminderID(for: taskID),
+            title: title,
+            message: message,
+            systemImage: presetKind.systemImage,
+            source: .scheduler,
+            targetPluginID: Self.schedulerPluginID,
+            isPersistent: false,
+            actions: [
+                ReminderAction(id: "snooze", title: "\(snoozeMinutes) 分钟后") { [weak self] in
+                    self?.scheduleSnoozeReminder(taskID: taskID, minutes: snoozeMinutes) { [weak self] in
+                        guard let self else { return }
+                        let current = Date()
+                        if self.evaluateHealthQuietReason(at: current, options: options) != nil {
+                            return
+                        }
+                        self.presentHealthReminder(
+                            taskID: taskID,
+                            presetKind: presetKind,
+                            title: title,
+                            message: message,
+                            options: options,
+                            snoozeMinutes: snoozeMinutes,
+                            style: style
+                        )
+                    }
+                },
+                ReminderAction(id: "done", title: "已休息", isPrimary: true) { [weak self] in
+                    self?.cancelSnoozeReminder(taskID: taskID)
+                },
+            ]
+        )
+        reminders.show(content, style: style)
+    }
+
+    /// 检测到钉钉已打下班卡时，自动消除所有正在桌面上显示或延后中的下班打卡提醒与健康提醒。
     public func dismissActiveClockOutReminders() {
         for task in tasks where task.actionID == Self.coreClockOutReminderActionID {
             cancelSnoozeReminder(taskID: task.id)
-            reminders.dismiss(id: "scheduler.clockout.\(task.id)")
+            activeClockOutContexts.removeValue(forKey: task.id)
+            reminders.dismiss(id: Self.clockOutReminderID(for: task.id), handledActionTitle: "已检测到下班打卡")
+        }
+        dismissActiveHealthReminders(handledActionTitle: "已检测到下班打卡")
+    }
+
+    /// 消除所有正在显示或延后中的智能健康提醒。
+    public func dismissActiveHealthReminders(handledActionTitle: String? = nil) {
+        for task in tasks where task.actionID == Self.coreHealthReminderActionID {
+            cancelSnoozeReminder(taskID: task.id)
+            reminders.dismiss(id: Self.healthReminderID(for: task.id), handledActionTitle: handledActionTitle)
+        }
+    }
+
+    /// 工作日历或加班时长变更后，自动对账正在显示或延后中的下班打卡提醒：
+    /// - 下班时间顺延到未来或当日取消上班/加班：自动关闭旧卡片并取消稍后提醒定时器；
+    /// - 仍在提醒窗口内但下班时间变化：原地刷新可见卡片文案。
+    private func reconcileActiveClockOutReminders(now: Date) {
+        let activeIDs = Array(activeClockOutContexts.keys)
+        for taskID in activeIDs {
+            guard let active = activeClockOutContexts[taskID] else { continue }
+            let reminderID = Self.clockOutReminderID(for: taskID)
+            guard let task = tasks.first(where: { $0.id == taskID }),
+                  task.isEnabled,
+                  task.actionID == Self.coreClockOutReminderActionID else {
+                cancelSnoozeReminder(taskID: taskID)
+                activeClockOutContexts.removeValue(forKey: taskID)
+                reminders.dismiss(id: reminderID)
+                continue
+            }
+            guard task.schedule.kind == .beforeWorkEnd else { continue }
+
+            let isPresenting = reminders.isPresenting(id: reminderID)
+            let hasSnooze = snoozeTimers[taskID] != nil
+            if !isPresenting && !hasSnooze {
+                activeClockOutContexts.removeValue(forKey: taskID)
+                continue
+            }
+
+            guard let session = activeClockOutSession(at: now) else {
+                cancelSnoozeReminder(taskID: taskID)
+                activeClockOutContexts.removeValue(forKey: taskID)
+                reminders.dismiss(id: reminderID, handledActionTitle: "今日已无下班安排")
+                continue
+            }
+
+            guard session.workEnd != active.targetWorkEnd else { continue }
+
+            let lead = TimeInterval(max(0, task.schedule.minutesBeforeWorkEnd) * 60)
+            let newFireAt = session.workEnd.addingTimeInterval(-lead)
+            if newFireAt > now {
+                let isOvertime = workCalendar.overtimeHours(on: session.sessionDate) > 0
+                let handledTitle = isOvertime
+                    ? "已设加班，顺延至 \(session.offWorkText)"
+                    : "下班时间已顺延至 \(session.offWorkText)"
+                cancelSnoozeReminder(taskID: taskID)
+                activeClockOutContexts.removeValue(forKey: taskID)
+                reminders.dismiss(id: reminderID, handledActionTitle: handledTitle)
+            } else {
+                var updated = active
+                updated.targetWorkEnd = session.workEnd
+                if isPresenting {
+                    let refreshedMessage = buildClockOutMessage(customMessage: active.customMessage, now: now)
+                    updated.lastMessage = refreshedMessage
+                    let content = makeClockOutReminderContent(
+                        taskID: taskID,
+                        title: active.title,
+                        customMessage: active.customMessage,
+                        resolvedMessage: refreshedMessage,
+                        keepVisible: active.keepVisible,
+                        snoozeMinutes: active.snoozeMinutes,
+                        configuredStyle: active.configuredStyle
+                    )
+                    let resolvedStyle = Self.resolveClockOutStyle(
+                        configured: active.configuredStyle,
+                        keepVisible: active.keepVisible
+                    )
+                    reminders.updateVisible(content, style: resolvedStyle)
+                }
+                activeClockOutContexts[taskID] = updated
+            }
         }
     }
 
@@ -446,17 +987,26 @@ public final class TaskScheduler {
         }
         if !task.isEnabled {
             cancelSnoozeReminder(taskID: task.id)
+            activeClockOutContexts.removeValue(forKey: task.id)
+            reminders.dismiss(id: Self.clockOutReminderID(for: task.id))
+            reminders.dismiss(id: Self.healthReminderID(for: task.id))
         }
         task.updatedAt = now
         task.nextRunAt = task.isEnabled ? task.schedule.nextRun(after: now, workCalendar: workCalendar) : nil
         store.saveTask(task)
         tasks = store.allTasks()
+        if task.isEnabled {
+            reconcileActiveClockOutReminders(now: now)
+        }
     }
 
     public func setEnabled(taskID: String, enabled: Bool, now: Date = Date()) {
         guard var task = tasks.first(where: { $0.id == taskID }) else { return }
         if !enabled {
             cancelSnoozeReminder(taskID: taskID)
+            activeClockOutContexts.removeValue(forKey: taskID)
+            reminders.dismiss(id: Self.clockOutReminderID(for: taskID))
+            reminders.dismiss(id: Self.healthReminderID(for: taskID))
         }
         task.isEnabled = enabled
         task.updatedAt = now
@@ -467,6 +1017,9 @@ public final class TaskScheduler {
 
     public func deleteTask(id: String, deleteRuns: Bool = false) {
         cancelSnoozeReminder(taskID: id)
+        activeClockOutContexts.removeValue(forKey: id)
+        reminders.dismiss(id: Self.clockOutReminderID(for: id))
+        reminders.dismiss(id: Self.healthReminderID(for: id))
         store.deleteTask(id: id, deleteRuns: deleteRuns)
         tasks = store.allTasks()
         if deleteRuns {
@@ -479,7 +1032,7 @@ public final class TaskScheduler {
         recentRuns = store.recentRuns(limit: 200)
     }
 
-    /// 当工作日历规则或节假日发生变动时，重新计算启用任务的下一次触发时间。
+    /// 当工作日历规则、加班或节假日发生变动时，重新计算启用任务的下一次触发时间，并同步对账活跃的下班打卡提醒。
     public func recomputeNextRuns(now: Date = Date()) {
         var changed = false
         for var task in tasks where task.isEnabled {
@@ -494,6 +1047,7 @@ public final class TaskScheduler {
         if changed {
             tasks = store.allTasks()
         }
+        reconcileActiveClockOutReminders(now: now)
     }
 
     private func ensureNextRunsInitialized(now: Date) {
@@ -563,7 +1117,11 @@ public final class TaskScheduler {
             let decision = Self.evaluateDue(
                 task: task,
                 now: now,
-                isWorkday: { self.workCalendar.isWorkday($0) },
+                isWorkday: { day in
+                    task.schedule.kind == .beforeWorkEnd
+                        ? self.workCalendar.hasActiveWorkSchedule(on: day)
+                        : self.workCalendar.isWorkday(day)
+                },
                 workEndOnDay: { self.workCalendar.effectiveWorkEnd(on: $0) }
             )
             switch decision {
@@ -584,7 +1142,7 @@ public final class TaskScheduler {
                 runningTaskIDs.insert(task.id)
                 updatedAny = true
                 Task { @MainActor [weak self] in
-                    await self?.execute(task: mutable, trigger: trigger, scheduledFor: scheduledFor)
+                    await self?.execute(task: mutable, trigger: trigger, scheduledFor: scheduledFor, now: now)
                 }
             }
         }
@@ -600,10 +1158,10 @@ public final class TaskScheduler {
             return
         }
         runningTaskIDs.insert(taskID)
-        await execute(task: task, trigger: .manual, scheduledFor: now)
+        await execute(task: task, trigger: .manual, scheduledFor: now, now: now)
     }
 
-    private func execute(task: ScheduledTask, trigger: TaskTrigger, scheduledFor: Date) async {
+    private func execute(task: ScheduledTask, trigger: TaskTrigger, scheduledFor: Date, now: Date = Date()) async {
         defer {
             runningTaskIDs.remove(task.id)
         }
@@ -631,7 +1189,7 @@ public final class TaskScheduler {
                 task: task,
                 trigger: trigger,
                 scheduledFor: scheduledFor,
-                now: startedAt,
+                now: now,
                 parameters: mergedParams
             )
             outcome = await action.execute(ctx)

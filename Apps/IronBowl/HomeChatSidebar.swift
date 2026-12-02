@@ -2,7 +2,7 @@ import AppKit
 import IronBowlKit
 import SwiftUI
 
-/// 首页「今天」页面内的可折叠多对话列表栏（T3 Code Threads 风格）。
+/// 「Agent」对话页内的可折叠多对话列表栏（T3 Code Threads 风格）。
 struct HomeChatSidebar: View {
     let app: AppModel
     let onNewDraft: () -> Void

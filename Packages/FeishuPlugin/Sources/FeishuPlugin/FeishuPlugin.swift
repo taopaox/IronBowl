@@ -2,12 +2,13 @@ import AppKit
 import IronBowlKit
 import SwiftUI
 
-/// 飞书知识库插件：内嵌 WKWebView 浏览飞书，支持把常用网页固定到工作台左侧栏与自动墓碑休眠。
+/// 飞书知识库插件：内嵌 WKWebView 浏览飞书，支持把常用网页固定到工作台左侧栏「飞书知识库」下方与自动墓碑休眠。
 public final class FeishuPlugin: IronBowlPlugin {
     public static let pluginID = "feishu"
     public let id = FeishuPlugin.pluginID
     public let title = "飞书知识库"
     public let systemImage = "book.pages"
+    public let isSidebarDirectory = true
 
     public private(set) var model: FeishuModel?
 
@@ -73,7 +74,7 @@ public final class FeishuPlugin: IronBowlPlugin {
         ]
     }
 
-    public var sidebarPinnedItems: [SidebarPinnedItem] {
+    public var sidebarChildren: [SidebarPinnedItem] {
         guard let model else { return [] }
         let pages = model.pinnedPages
         return pages.enumerated().map { index, page in

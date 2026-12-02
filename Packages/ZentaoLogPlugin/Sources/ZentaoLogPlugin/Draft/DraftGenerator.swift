@@ -21,6 +21,14 @@ public nonisolated struct DraftEntry: Sendable, Identifiable, Hashable, Codable 
     var manualLeft: Double?
     /// 禅道里已经有的记录，只展示、不再提交。
     public var isRecorded = false
+    /// 对应禅道工时记录 ID（`zt_effort.id` / `zt_taskestimate.id`）。
+    public var remoteEstimateID: Int? = nil
+    /// 对应禅道对象类型（如 `task` / `bug`）。
+    public var remoteObjectType: String? = nil
+    /// 对应禅道对象 ID（如任务或 Bug ID）。
+    public var remoteObjectID: Int? = nil
+    /// 对应本地 `zentaoSubmission.id`。
+    public var localSubmissionID: Int64? = nil
 }
 
 nonisolated struct DraftInput: Sendable {
@@ -385,13 +393,13 @@ nonisolated enum DraftGenerator {
         return DraftOutput(entries: mergedRecorded + entries, usedAI: usedAI, aiError: aiError, aiSeconds: aiSeconds)
     }
 
-    private static func normalizeWork(_ s: String) -> String {
+    static func normalizeWork(_ s: String) -> String {
         s.components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
     }
 
-    /// 合并远端禅道工时和本地提交记录，同一条不重复计入并保留本地加班标记。
+    /// 合并远端禅道工时和本地提交记录，同一条不重复计入并保留本地加班标记与远端/本地 ID。
     static func mergeRecorded(remote: [ZentaoEstimate], local: [Submission]) -> [DraftEntry] {
         var entries = remote.map {
             DraftEntry(
@@ -400,7 +408,10 @@ nonisolated enum DraftGenerator {
                 hours: $0.consumed,
                 left: $0.left,
                 work: $0.work,
-                isRecorded: true
+                isRecorded: true,
+                remoteEstimateID: $0.id,
+                remoteObjectType: $0.objectType,
+                remoteObjectID: $0.objectID ?? ($0.taskID > 0 ? $0.taskID : nil)
             )
         }
         var matchedRemoteIndices = Set<Int>()
@@ -414,11 +425,12 @@ nonisolated enum DraftGenerator {
                     && normalizeWork(entries[i].work) == sWork
             }) {
                 matchedRemoteIndices.insert(idx)
+                entries[idx].localSubmissionID = s.id
                 if s.isOvertime { entries[idx].isOvertime = true }
             } else {
                 extras.append(DraftEntry(
                     taskID: s.taskID, hours: s.hours, left: s.left, work: s.work,
-                    isOvertime: s.isOvertime, isRecorded: true
+                    isOvertime: s.isOvertime, isRecorded: true, localSubmissionID: s.id
                 ))
             }
         }

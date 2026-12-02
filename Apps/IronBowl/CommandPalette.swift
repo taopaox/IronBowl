@@ -251,7 +251,7 @@ final class CommandPaletteController {
             if let threadID = hit.chatThreadID {
                 app.chat.selectThread(threadID)
             }
-            app.open(plugin: AppModel.homeID)
+            app.open(plugin: AppModel.agentID)
         default:
             app.open(plugin: hit.targetPluginID)
         }
@@ -265,13 +265,23 @@ final class CommandPaletteController {
         var built: [PaletteCommand] = [
             PaletteCommand(
                 id: "nav.home",
-                title: "打开「今天」AI 对话工作台",
-                subtitle: "多轮对话、工作目录与快捷卡片",
-                keywords: ["home", "chat", "ai", "今天", "对话"],
+                title: "打开「今天」工作台首页",
+                subtitle: "今日工时打卡、待办日程、日报与快捷概览",
+                keywords: ["home", "today", "dashboard", "今天", "首页", "总览"],
                 systemImage: "house",
                 badge: "导航"
             ) { [weak app] in
                 app?.open(plugin: AppModel.homeID)
+            },
+            PaletteCommand(
+                id: "nav.agent",
+                title: "打开「Agent」多轮对话",
+                subtitle: "AI 编程、工作目录读写、功能卡片与工作台直连",
+                keywords: ["agent", "chat", "ai", "对话", "助手", "聊天"],
+                systemImage: "bubble.left.and.bubble.right",
+                badge: "导航"
+            ) { [weak app] in
+                app?.open(plugin: AppModel.agentID)
             },
             PaletteCommand(
                 id: "nav.reminders",
@@ -351,6 +361,36 @@ final class CommandPaletteController {
                 badge: "工作时间"
             ) { [weak app] in
                 app?.workCalendar.setOvertimeHours(2.0)
+            },
+            PaletteCommand(
+                id: "op.overtime.plus4",
+                title: "今日加班设为 +4 小时",
+                subtitle: "设置今天加班 4 小时并更新下班提醒",
+                keywords: ["overtime", "加班", "4h", "周末"],
+                systemImage: "clock.badge.plus",
+                badge: "工作时间"
+            ) { [weak app] in
+                app?.workCalendar.setOvertimeHours(4.0)
+            },
+            PaletteCommand(
+                id: "op.overtime.plus8",
+                title: "今日加班设为 +8 小时",
+                subtitle: "适用于周末或节假日全天加班",
+                keywords: ["overtime", "加班", "8h", "周末"],
+                systemImage: "clock.badge.plus",
+                badge: "工作时间"
+            ) { [weak app] in
+                app?.workCalendar.setOvertimeHours(8.0)
+            },
+            PaletteCommand(
+                id: "op.overtime.custom",
+                title: "自定义今日加班时长…",
+                subtitle: "自由输入加班小时数、查看打卡起点与预计下班时间",
+                keywords: ["overtime", "custom", "自定义", "加班", "周末"],
+                systemImage: "slider.horizontal.3",
+                badge: "工作时间"
+            ) { [weak app] in
+                app?.openOvertimeEditor()
             },
             PaletteCommand(
                 id: "op.overtime.clear",

@@ -127,6 +127,7 @@ public final class ReminderCenter {
     }
 
     @ObservationIgnored private var panels: [String: NSPanel] = [:]
+    @ObservationIgnored private var panelHistoryIDs: [String: Int64] = [:]
     @ObservationIgnored private var cornerPanelOrder: [String] = []
     @ObservationIgnored private var systemContents: [String: (content: ReminderContent, historyID: Int64?)] = [:]
     @ObservationIgnored private var categories: Set<UNNotificationCategory> = []
@@ -253,15 +254,41 @@ public final class ReminderCenter {
         }
     }
 
-    public func dismiss(id: String) {
-        panels.removeValue(forKey: id)?.orderOut(nil)
+    public func isPresenting(id: String) -> Bool {
+        panels[id] != nil || systemContents[id] != nil
+    }
+
+    /// 仅当同 `id` 提醒当前正在展示时原地刷新其展示内容与按钮，不新增历史记录。
+    public func updateVisible(_ content: ReminderContent, style: ReminderStyle) {
+        guard isPresenting(id: content.id) else { return }
+        let existingHistoryID = panelHistoryIDs[content.id] ?? systemContents[content.id]?.historyID
+        dismiss(id: content.id)
+        switch style {
+        case .system:
+            Task { _ = await showSystem(content, historyID: existingHistoryID) }
+        case .cornerCard:
+            showPanel(content, centered: false, historyID: existingHistoryID)
+        case .centerDialog:
+            showPanel(content, centered: true, historyID: existingHistoryID)
+        }
+    }
+
+    public func dismiss(id: String, handledActionTitle: String? = nil) {
+        let removedPanel = panels.removeValue(forKey: id)
+        removedPanel?.orderOut(nil)
+        let panelHistoryID = panelHistoryIDs.removeValue(forKey: id)
         if cornerPanelOrder.contains(id) {
             cornerPanelOrder.removeAll { $0 == id }
             layoutCornerPanels()
         }
-        if systemContents.removeValue(forKey: id) != nil {
+        let systemEntry = systemContents.removeValue(forKey: id)
+        if systemEntry != nil {
             notificationCenter?.removePendingNotificationRequests(withIdentifiers: [id])
             notificationCenter?.removeDeliveredNotifications(withIdentifiers: [id])
+        }
+        if let handledActionTitle, (removedPanel != nil || systemEntry != nil),
+           let historyID = panelHistoryID ?? systemEntry?.historyID {
+            markHandled(id: historyID, actionTitle: handledActionTitle)
         }
     }
 
@@ -407,6 +434,11 @@ public final class ReminderCenter {
         }
         panel.alphaValue = 0
         panels[content.id] = panel
+        if let historyID {
+            panelHistoryIDs[content.id] = historyID
+        } else {
+            panelHistoryIDs.removeValue(forKey: content.id)
+        }
         if !centered {
             cornerPanelOrder.removeAll { $0 == content.id }
             cornerPanelOrder.append(content.id)

@@ -326,6 +326,7 @@ struct MenuPanel: View {
 
     private func shortcutEntries() -> [ShortcutEntry] {
         let unreadCount = app.reminders.unreadCount
+        let runningAgentCount = app.chat.runningThreadIDs.count
         var entries = [
             ShortcutEntry(
                 id: AppModel.homeID,
@@ -333,6 +334,13 @@ struct MenuPanel: View {
                 systemImage: "house",
                 tint: DS.brand,
                 badge: nil
+            ),
+            ShortcutEntry(
+                id: AppModel.agentID,
+                title: "Agent",
+                systemImage: "bubble.left.and.bubble.right",
+                tint: DS.toggle,
+                badge: runningAgentCount > 0 ? SidebarBadge(runningAgentCount == 1 ? "运行中" : "\(runningAgentCount) 运行中", color: DS.toggle) : nil
             ),
             ShortcutEntry(
                 id: AppModel.remindersID,
@@ -453,17 +461,19 @@ private struct MenuWorkHeroCard: View {
         let cal = app.workCalendar
         let info = cal.dayInfo(now)
         let ot = cal.overtimeHours(on: now)
+        let hasSchedule = cal.hasActiveWorkSchedule(on: now)
         let end = cal.effectiveWorkEnd(on: now)
-        let hasClockIn = cal.clockIn(on: now) != nil
+        let clockIn = cal.clockIn(on: now)
+        let hasClockIn = clockIn != nil
 
         VStack(alignment: .leading, spacing: 0) {
             Button(action: action) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 6) {
-                        Image(systemName: info.isWorkday ? "briefcase.fill" : "cup.and.saucer.fill")
+                        Image(systemName: hasSchedule ? "briefcase.fill" : "cup.and.saucer.fill")
                             .font(DS.font(11.5))
-                            .foregroundStyle(info.isWorkday ? (ot > 0 ? .purple : DS.brand) : DS.toggle)
-                        Text(info.isWorkday ? "今天上班" : (info.name ?? "今天休息"))
+                            .foregroundStyle(hasSchedule ? (ot > 0 ? .purple : DS.brand) : DS.toggle)
+                        Text(info.isWorkday ? "今天上班" : (ot > 0 ? "\(info.name ?? "休息日")加班" : (info.name ?? "今天休息")))
                             .font(DS.font(12, .medium))
                             .foregroundStyle(DS.textSecondary)
                             .lineLimit(1)
@@ -472,16 +482,16 @@ private struct MenuWorkHeroCard: View {
 
                         if ot > 0 {
                             Tag("加班 +\(WorkCalendar.hoursText(ot))h", color: .purple)
-                        } else if info.isWorkday && hasClockIn {
+                        } else if hasClockIn {
                             Tag("已打卡", color: DS.success)
                         }
                     }
 
-                    if info.isWorkday {
+                    if hasSchedule {
                         workdayHeroContent(cal: cal, end: end, ot: ot)
                         workdayTimeFooter(cal: cal, ot: ot)
                     } else {
-                        offDayHeroContent(cal: cal, ot: ot)
+                        offDayHeroContent(cal: cal, clockIn: clockIn)
                     }
                 }
                 .padding(12)
@@ -491,7 +501,7 @@ private struct MenuWorkHeroCard: View {
             }
             .buttonStyle(.plain)
             .onHover { hovering = $0 }
-            .help(info.isWorkday ? cal.scheduleText(on: now) : (info.name ?? "今天休息"))
+            .help(hasSchedule || hasClockIn ? cal.scheduleText(on: now) : (info.name ?? "今天休息"))
 
             MenuOvertimeQuickBar(workCalendar: cal, date: now)
         }
@@ -567,20 +577,30 @@ private struct MenuWorkHeroCard: View {
     }
 
     @ViewBuilder
-    private func offDayHeroContent(cal: WorkCalendar, ot: Double) -> some View {
+    private func offDayHeroContent(cal: WorkCalendar, clockIn: Date?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(ot > 0 ? "辛苦加班" : "好好休息")
-                .font(DS.font(18.5, .semibold))
-                .foregroundStyle(DS.text)
-            if let next = cal.nextHoliday(after: now) {
-                let days = Calendar.current.dateComponents(
-                    [.day],
-                    from: Calendar.current.startOfDay(for: now),
-                    to: next.date
-                ).day ?? 0
-                Text("距\(next.name) \(days) 天")
+            if let clockIn {
+                Text("已打卡 \(WorkCalendar.hmText(clockIn))")
+                    .font(DS.font(18.5, .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(DS.text)
+                Text("在下方设置加班时长与下班提醒")
                     .font(DS.font(12))
                     .foregroundStyle(DS.textSecondary)
+            } else {
+                Text("好好休息")
+                    .font(DS.font(18.5, .semibold))
+                    .foregroundStyle(DS.text)
+                if let next = cal.nextHoliday(after: now) {
+                    let days = Calendar.current.dateComponents(
+                        [.day],
+                        from: Calendar.current.startOfDay(for: now),
+                        to: next.date
+                    ).day ?? 0
+                    Text("距\(next.name) \(days) 天")
+                        .font(DS.font(12))
+                        .foregroundStyle(DS.textSecondary)
+                }
             }
         }
     }
@@ -600,78 +620,134 @@ private struct MenuWorkHeroCard: View {
     }
 }
 
-/// 今日加班时长快捷调整条：预设切换（+1h~+4h）、±0.5h 微调与一键清除，点击后保持菜单栏面板展开以便实时观察下班时间变化。
+/// 今日加班时长快捷调整条：自适应工作日/休息日预设切换、±0.5h 微调、内联自定义展开与一键清除。
 private struct MenuOvertimeQuickBar: View {
     let workCalendar: WorkCalendar
     let date: Date
-    private let presets: [Double] = [1, 2, 3, 4]
+    @State private var showCustomEditor = false
+
+    private var presets: [Double] {
+        workCalendar.isWorkday(date) ? [1, 2, 3, 4] : [2, 4, 6, 8]
+    }
 
     var body: some View {
         let ot = workCalendar.overtimeHours(on: date)
+        let isCustomActive = ot > 0 && !presets.contains(where: { abs($0 - ot) < 0.01 })
 
-        HStack(spacing: 4) {
-            Text("加班")
-                .font(DS.font(11.5, .medium))
-                .foregroundStyle(DS.textSecondary)
-                .fixedSize()
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Text("加班")
+                    .font(DS.font(11.5, .medium))
+                    .foregroundStyle(DS.textSecondary)
+                    .fixedSize()
 
-            ForEach(presets, id: \.self) { h in
-                MenuOvertimePresetPill(
-                    hours: h,
-                    active: abs(ot - h) < 0.01
-                ) {
-                    workCalendar.toggleOvertimeHours(h, on: date)
-                }
-            }
-
-            Spacer(minLength: 2)
-
-            HStack(spacing: 0) {
-                MenuOvertimeIconButton(
-                    systemImage: "minus",
-                    label: "减少 0.5 小时加班",
-                    help: "减少 0.5 小时",
-                    disabled: ot <= 0
-                ) {
-                    workCalendar.adjustOvertimeHours(by: -WorkCalendar.overtimeStepHours, on: date)
+                ForEach(presets, id: \.self) { h in
+                    MenuOvertimePresetPill(
+                        hours: h,
+                        active: abs(ot - h) < 0.01
+                    ) {
+                        workCalendar.toggleOvertimeHours(h, on: date)
+                    }
                 }
 
-                Rectangle()
-                    .fill(DS.border)
-                    .frame(width: 1, height: DS.s(12))
-
-                MenuOvertimeIconButton(
-                    systemImage: "plus",
-                    label: "增加 0.5 小时加班",
-                    help: "增加 0.5 小时",
-                    disabled: ot >= WorkCalendar.maxOvertimeHours
+                MenuOvertimeCustomToggleButton(
+                    title: isCustomActive ? "\(WorkCalendar.hoursText(ot))h" : "自定义",
+                    active: showCustomEditor || isCustomActive
                 ) {
-                    workCalendar.adjustOvertimeHours(by: WorkCalendar.overtimeStepHours, on: date)
+                    withAnimation(.snappy(duration: 0.18)) {
+                        showCustomEditor.toggle()
+                    }
+                }
+
+                Spacer(minLength: 2)
+
+                HStack(spacing: 0) {
+                    MenuOvertimeIconButton(
+                        systemImage: "minus",
+                        label: "减少 0.5 小时加班",
+                        help: "减少 0.5 小时",
+                        disabled: ot <= 0
+                    ) {
+                        workCalendar.adjustOvertimeHours(by: -WorkCalendar.overtimeStepHours, on: date)
+                    }
+
+                    Rectangle()
+                        .fill(DS.border)
+                        .frame(width: 1, height: DS.s(12))
+
+                    MenuOvertimeIconButton(
+                        systemImage: "plus",
+                        label: "增加 0.5 小时加班",
+                        help: "增加 0.5 小时",
+                        disabled: ot >= WorkCalendar.maxOvertimeHours
+                    ) {
+                        workCalendar.adjustOvertimeHours(by: WorkCalendar.overtimeStepHours, on: date)
+                    }
+                }
+                .background(DS.well, in: .rect(cornerRadius: 6))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(DS.border)
+                }
+
+                if ot > 0 {
+                    MenuOvertimeIconButton(
+                        systemImage: "xmark",
+                        label: "清除今日加班",
+                        help: "清除今日加班",
+                        disabled: false,
+                        background: DS.well,
+                        border: DS.border,
+                        cornerRadius: 6
+                    ) {
+                        workCalendar.setOvertimeHours(0, on: date)
+                    }
                 }
             }
-            .background(DS.well, in: .rect(cornerRadius: 6))
-            .overlay {
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(DS.border)
-            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8.5)
+            .overlay(alignment: .top) { Rectangle().fill(DS.border).frame(height: 1) }
 
-            if ot > 0 {
-                MenuOvertimeIconButton(
-                    systemImage: "xmark",
-                    label: "清除今日加班",
-                    help: "清除今日加班",
-                    disabled: false,
-                    background: DS.well,
-                    border: DS.border,
-                    cornerRadius: 6
-                ) {
-                    workCalendar.setOvertimeHours(0, on: date)
+            if showCustomEditor {
+                Rectangle().fill(DS.border).frame(height: 1)
+                DSOvertimeEditorView(workCalendar: workCalendar, date: date, compact: true) {
+                    withAnimation(.snappy(duration: 0.18)) {
+                        showCustomEditor = false
+                    }
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8.5)
-        .overlay(alignment: .top) { Rectangle().fill(DS.border).frame(height: 1) }
+    }
+}
+
+private struct MenuOvertimeCustomToggleButton: View {
+    let title: String
+    let active: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(DS.font(11, active ? .semibold : .medium).monospacedDigit())
+                .foregroundStyle(active ? Color.purple : (hovering ? DS.text : DS.textSecondary))
+                .padding(.horizontal, 6)
+                .frame(height: DS.s(22))
+                .background(
+                    active ? Color.purple.opacity(0.14) : (hovering ? DS.hover : DS.well),
+                    in: .capsule
+                )
+                .overlay {
+                    Capsule().strokeBorder(
+                        active ? Color.purple.opacity(0.45) : (hovering ? DS.borderStrong : DS.border)
+                    )
+                }
+                .fixedSize()
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("展开自定义加班时长输入与打卡预览")
     }
 }
 

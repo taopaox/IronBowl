@@ -89,12 +89,15 @@ enum AppKeys {
     static let dockMode = SettingKey<DockMode>("app.dockMode", default: .whenWindowOpen)
     static let lastPlugin = SettingKey<String>("app.lastPlugin", default: AppModel.homeID)
     static let commandPaletteShortcut = SettingKey<Bool>("app.commandPalette.globalShortcut", default: true)
+    static let sidebarShowOffWork = SettingKey<Bool>("app.sidebar.showOffWork", default: true)
+    static let sidebarShowResourceMonitor = SettingKey<Bool>("app.sidebar.showResourceMonitor", default: true)
 }
 
 /// 应用级状态：共享服务 + 插件列表。
 @Observable
 final class AppModel {
     static let homeID = "home"
+    static let agentID = "agent"
     static let remindersID = "reminders"
     /// 给 AppDelegate 用（程序坞点击重新打开窗口）。
     nonisolated(unsafe) static weak var shared: AppModel?
@@ -120,6 +123,8 @@ final class AppModel {
     var pageDeckResetToken = 0
     /// 主窗口关闭后闲置收缩后台页面缓存的触发令牌。
     var pageDeckTrimToken = 0
+    /// 首页卡片或命令面板呼出自定义加班编辑弹窗。
+    var showOvertimeEditorSheet = false
     /// 菜单栏倒计时用的时钟，每 30 秒更新。
     var now = Date()
     @ObservationIgnored private var clock: Timer?
@@ -184,7 +189,11 @@ final class AppModel {
             workCalendar: workCalendar,
             reminders: reminders,
             openPlugin: { id in AppModel.shared?.open(plugin: id) },
-            openSettings: { page in AppModel.shared?.openSettings(page: page) }
+            openSettings: { page in AppModel.shared?.openSettings(page: page) },
+            openOvertimeEditor: { AppModel.shared?.openOvertimeEditor() },
+            ongoingMeetingProvider: { date in
+                AppModel.shared?.calendarModel?.meetings.ongoingMeeting(at: date)
+            }
         )
         self.scheduler = scheduler
         systemMonitor = SystemMonitor { [weak webSessions] in
@@ -312,6 +321,16 @@ final class AppModel {
         openMainWindow?()
     }
 
+    /// 前置主窗口并弹出今日加班时长设置弹窗（供下班提醒「我要加班」与命令面板复用）。
+    func openOvertimeEditor() {
+        showMainWindow()
+        if !showOvertimeEditorSheet {
+            DispatchQueue.main.async { [weak self] in
+                self?.showOvertimeEditorSheet = true
+            }
+        }
+    }
+
     func toggleMainWindow(targetPluginID: String? = nil) {
         let isFrontmost = isMainWindowFrontmost?() ?? false
         if isFrontmost {
@@ -377,7 +396,53 @@ final class AppModel {
             let title = folderName.isEmpty ? "工作区对话" : "\(folderName) 对话"
             _ = chat.createThread(title: title, workspacePath: trimmed)
         }
-        open(plugin: Self.homeID)
+        open(plugin: Self.agentID)
+    }
+
+    func openAgentThread(_ threadID: String) {
+        chat.selectThread(threadID)
+        open(plugin: Self.agentID)
+    }
+
+    func openAgent(withPrompt prompt: String? = nil, startNewThread: Bool = false) {
+        if startNewThread {
+            chat.startNewDraft()
+        }
+        if let prompt {
+            let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                let targetThread = startNewThread ? nil : chat.selectedThread
+                let providerKind = targetThread?.providerKind ?? providers.defaultKind
+                let model = targetThread?.model ?? chat.preferredModel(for: providerKind)
+                let workspacePath = targetThread?.workspacePath ?? chat.defaultWorkspacePath
+                let permissionMode = targetThread?.permissionMode ?? .agent
+                if let matchedPlugin = enabledPlugins.first(where: { $0.canHandleChatIntent(text) }) {
+                    chat.runPluginIntentTurn(
+                        text,
+                        attachedCards: [],
+                        providerKind: providerKind,
+                        model: model,
+                        workspacePath: workspacePath,
+                        permissionMode: permissionMode,
+                        in: targetThread?.id
+                    ) { onProgress in
+                        await matchedPlugin.handleChatIntent(text, onProgress: onProgress)
+                            ?? ChatPluginExecutionResult(replyText: "未能处理该指令。", isError: true)
+                    }
+                } else {
+                    chat.sendMessage(
+                        text,
+                        attachedCards: [],
+                        providerKind: providerKind,
+                        model: model,
+                        workspacePath: workspacePath,
+                        permissionMode: permissionMode,
+                        in: targetThread?.id
+                    )
+                }
+            }
+        }
+        open(plugin: Self.agentID)
     }
 
     func closeWebSession(id: String) {
@@ -444,7 +509,7 @@ final class AppModel {
     var availableMenuBarItems: [MenuBarItem] {
         let core = MenuBarItem(id: "core.offwork", title: "离下班还有多久") { [weak self] in
             let now = Date()
-            guard let self, workCalendar.isWorkday(now), let end = workCalendar.effectiveWorkEnd(on: now), end > now else { return nil }
+            guard let self, workCalendar.hasActiveWorkSchedule(on: now), let end = workCalendar.effectiveWorkEnd(on: now), end > now else { return nil }
             return "距下班 " + countdown(to: end, from: now)
         }
         return [core] + enabledPlugins.flatMap(\.menuBarItems)
@@ -465,7 +530,7 @@ final class AppModel {
 
         for id in settings[AppKeys.menuBarItems] {
             if id == "core.offwork" {
-                guard workCalendar.isWorkday(current),
+                guard workCalendar.hasActiveWorkSchedule(on: current),
                       let end = workCalendar.effectiveWorkEnd(on: current),
                       end > current else { continue }
                 let ot = workCalendar.overtimeHours(on: current)
@@ -507,8 +572,10 @@ final class AppModel {
             text.hasPrefix("已写") ? .green : .rose
         case "zentao.bugs":
             .rose
-        case "calendar.nextMeeting":
+        case "calendar.nextMeeting", "devtools.hosts":
             .amber
+        case "devtools.services":
+            .green
         case "calendar.weather", "devtools.ports":
             .sky
         case "zentao.commits", "calendar.date", "calendar.lunar":
@@ -601,5 +668,12 @@ final class AppModel {
         }
         syncPlugins()
         pageDeckResetToken &+= 1
+    }
+
+    func stopAllPlugins() {
+        for p in plugins where started.contains(p.id) {
+            p.stop()
+            started.remove(p.id)
+        }
     }
 }

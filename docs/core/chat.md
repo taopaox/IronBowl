@@ -1,6 +1,6 @@
-# 首页多对话工作台底座（`Chat`）
+# Agent 多对话工作台底座（`Chat`）
 
-首页「今天」的多轮 AI 对话能力由 [`Packages/IronBowlKit/Sources/IronBowlKit/Chat/`](../../Packages/IronBowlKit/Sources/IronBowlKit/Chat) 提供，基于 SQLite 持久化、流式子进程执行与统一 JSONL 事件解析，支持多对话并行运行、工作目录绑定、读写/只读权限切换及工作台功能卡片插入。
+「Agent」页面的多轮 AI 对话能力由 [`Packages/IronBowlKit/Sources/IronBowlKit/Chat/`](../../Packages/IronBowlKit/Sources/IronBowlKit/Chat) 提供，基于 SQLite 持久化、流式子进程执行与统一 JSONL 事件解析，支持多对话并行运行、工作目录绑定、读写/只读权限切换及工作台功能卡片插入。
 
 ## 核心模块
 
@@ -37,7 +37,7 @@
 ## 插件对话意图路由与交互式卡片
 
 - [`IronBowlPlugin`](../../Packages/IronBowlKit/Sources/IronBowlKit/Core/Plugin.swift) 新增 `canHandleChatIntent(_:)`、`handleChatIntent(_:onProgress:)` 与 `makeInteractiveChatCard(for:)`（均提供默认空实现）。
-- 首页「今天」在对话模式下发送消息时，优先匹配已启用插件的业务指令（如「生成今日日报」「生成本周周报」「生成本月月报」），并通过 `ChatStore.runPluginIntentTurn` 在当前对话内实时推送活动进度、写入 `ChatPluginExecutionResult` 并渲染可编辑/重生成/提交的交互卡片；未命中或涉及代码/排错提问时交给 `AIChatRunner`（`agy` / `codex`）。
+- 「Agent」页在对话模式下发送消息时，优先匹配已启用插件的业务指令（如「生成今日日报」「生成本周周报」「生成本月月报」），并通过 `ChatStore.runPluginIntentTurn` 在当前对话内实时推送活动进度、写入 `ChatPluginExecutionResult` 并渲染可编辑/重生成/提交的交互卡片；未命中或涉及代码/排错提问时交给 `AIChatRunner`（`agy` / `codex`）。
 
 ## 本地工作台工具桥接（`WorkbenchBridgeCLI`）
 

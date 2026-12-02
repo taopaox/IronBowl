@@ -1,6 +1,6 @@
 # 网页与墓碑机制（`WebSessionManager`）
 
-内嵌网页底座位于 `Packages/IronBowlKit/Sources/IronBowlKit/Web/`，由 `WebSessionManager`、`WebSession`、`WebContainerView` 与 `WebURL` 组成，为「飞书知识库」「AI 目录」等所有内嵌网页插件提供统一的仿 Chrome 内存节省（墓碑机制）。
+内嵌网页底座位于 `Packages/IronBowlKit/Sources/IronBowlKit/Web/`，由 `WebSessionManager`、`WebSession`、`WebContainerView`、`WebLinkNavigation`（含 `IronBowlWebView`）与 `WebURL` 组成，为「飞书知识库」「AI 目录」等所有内嵌网页插件提供统一的仿 Chrome 内存节省（墓碑机制）与链接导航策略。
 
 ## 配置项（`WebKeys`）
 
@@ -34,3 +34,6 @@ stateDiagram-v2
 5. **崩溃兜底（`webViewWebContentProcessDidTerminate`）**：若页面在可见态被系统终止渲染进程则自动 `reload()`；若在后台被杀则转入墓碑状态等待下次切回唤醒。
 6. **会话状态查询与销毁**：`WebSessionManager.hasSession(id:)` 结合可观测的 `sessionIDs` 实时反映网页是否已打开（含休眠态），`remove(id:)` 触发 `WebSession.teardown()` 并移除会话。
 7. **进程归因与通用交互**：`WebSession` 记录 `displayName`（由飞书、AI 目录等插件传入可读名称），`WebSessionManager.activeWebProcessDescriptors()` 汇总活跃渲染进程 PID 与页面状态供 `SystemMonitor` 展示逐网页资源明细；共享 `WKWebsiteDataStore.default()` 登录态；支持 `WKUIDelegate` JS 弹窗与 `NSOpenPanel` 上传、`WKDownloadDelegate` + `NSSavePanel` 下载；支持 `blockedSchemes` 屏蔽外部桌面端唤起（如飞书的 `feishu://`、`lark://`）。
+8. **`⌘ + 鼠标左键` 默认浏览器打开链接（`WebLinkNavigation` / `IronBowlWebView`）**：
+   - 在 `WebSession`（飞书、AI 目录等内嵌网页）及 `TitaLoginWebView` 中统一使用 `IronBowlWebView` 与 `WebLinkNavigation`：按住 `⌘` 并左键点击任意未屏蔽的 `http` / `https` 链接（含普通 `<a href>`、`target="_blank"` 链接及 JS `window.open` 弹出链接）时，拦截内嵌导航并调用 `NSWorkspace.shared.open` 交由系统默认浏览器打开，当前内置网页保持原页面不跳转。
+   - `IronBowlWebView` 在 `mouseDown` / `mouseUp` 中记录最近一次 `⌘ + 左键` 点击时间戳（窗口期 1 秒），用于补齐 WebKit 在 JS `window.open` 回调 `createWebViewWith` 时丢失 `modifierFlags` 与 `buttonNumber` 的场景；普通左键点击新窗口链接仍保持在内置网页内打开。

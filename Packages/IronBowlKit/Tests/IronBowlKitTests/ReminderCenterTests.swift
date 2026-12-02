@@ -262,3 +262,44 @@ import UserNotifications
     reloaded.clearHistory()
     #expect(reloaded.history.isEmpty)
 }
+
+@MainActor
+@Test func reminderCenterTracksPresentingStateUpdatesInPlaceAndMarksDismissHandled() throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "reminder-panel-state-\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let db = try AppDatabase(url: url, migrations: [])
+    let center = ReminderCenter(database: db)
+
+    let id = "scheduler.clockout.paneltest"
+    #expect(!center.isPresenting(id: id))
+
+    let initial = ReminderContent(
+        id: id,
+        title: "下班打卡提醒",
+        message: "距离今日下班（18:00）还有约 5 分钟。",
+        source: .scheduler,
+        isPersistent: true,
+        actions: [ReminderAction(id: "done", title: "已打卡", isPrimary: true) {}]
+    )
+    center.show(initial, style: .cornerCard)
+    #expect(center.isPresenting(id: id))
+    #expect(center.history.count == 1)
+    #expect(center.unreadCount == 1)
+
+    let refreshed = ReminderContent(
+        id: id,
+        title: "下班打卡提醒",
+        message: "距离今日加班下班（18:30）还有约 3 分钟。",
+        source: .scheduler,
+        isPersistent: true,
+        actions: [ReminderAction(id: "done", title: "已打卡", isPrimary: true) {}]
+    )
+    center.updateVisible(refreshed, style: .cornerCard)
+    #expect(center.isPresenting(id: id))
+    #expect(center.history.count == 1)
+
+    center.dismiss(id: id, handledActionTitle: "已设加班，顺延至 20:00")
+    #expect(!center.isPresenting(id: id))
+    #expect(center.unreadCount == 0)
+    #expect(center.history.first?.handledActionTitle == "已设加班，顺延至 20:00")
+}

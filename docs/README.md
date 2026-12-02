@@ -16,7 +16,7 @@ docs/
 │   └── design-system.md              # 视觉规范、颜色字体与 DS* 组件库
 ├── core/                             # IronBowlKit 公共底座能力
 │   ├── ai-provider.md                # AI 提供者配置与只读结构化执行
-│   ├── chat.md                       # 首页多对话引擎、流式事件解析与持久化
+│   ├── chat.md                       # Agent 多对话引擎、流式事件解析与持久化
 │   ├── work-calendar.md              # 工作日历、上下班工时、弹性打卡（钉钉 dws）与节假日数据源
 │   ├── web-tombstone.md              # 内嵌网页会话与 Chrome 式墓碑休眠机制
 │   ├── scheduler.md                  # 通用定时任务调度引擎（周期计算、补跑与内置动作）
@@ -31,7 +31,7 @@ docs/
 │   ├── todo.md                       # 待办与备忘插件（与万年历、禅道日报及提醒中心联动）
 │   ├── scratchpad.md                 # 随手便签插件（剪贴板历史、常用片段、Markdown 与 JSON）
 │   ├── workspace.md                  # 本地仓库工作台插件（分支状态巡检、编辑器与 AI 启动）
-│   └── devtools.md                   # 研发工具箱插件（本地端口管家与离线编解码/JWT/Diff）
+│   └── devtools.md                   # 研发工具箱插件（本地服务启停、端口管家、HTTP/cURL 重放、Hosts 切换与离线转换）
 ├── apps/                             # 可执行应用宿主
 │   ├── ironbowl.md                   # 饭碗主工作台应用（Apps/IronBowl）
 │   └── standalone-calendar.md        # 独立版万年历应用（Apps/Calendar）
@@ -48,7 +48,7 @@ docs/
 | 数据库与跨进程同步 | [数据与存储](./architecture/data-and-storage.md) | `AppDatabase`、表结构迁移、`SettingsStore`、本地日志路径 |
 | UI 组件与缩放规范 | [设计系统](./architecture/design-system.md) | `DS*` 组件、浅深色适配、字体缩放与无标题栏窗口拖拽 |
 | AI 调用能力 | [AI 提供者](./core/ai-provider.md) | `agy` / `codex` 只读 JSON Schema 调用与自动路径探测 |
-| 多对话引擎 | [首页多对话工作台](./core/chat.md) | `ChatStore`、`AIChatRunner`、`AIChatStreamParser` 与 `Shell.streamLines` |
+| 多对话引擎 | [Agent 多对话工作台](./core/chat.md) | `ChatStore`、`AIChatRunner`、`AIChatStreamParser` 与 `Shell.streamLines` |
 | 节假日与工时计算 | [工作日历](./core/work-calendar.md) | 默认工时公式、弹性下班与钉钉考勤同步、`DayInfo` 优先级与节假日抓取源 |
 | 网页内存回收 | [网页与墓碑机制](./core/web-tombstone.md) | `WebSessionManager`、LRU/闲置休眠、快照与历史栈恢复 |
 | 定时任务底座 | [定时任务调度引擎](./core/scheduler.md) | `TaskScheduler`、工作日/循环周期计算、防重槽位与补执行策略 |
@@ -62,7 +62,7 @@ docs/
 | 待办与备忘 | [待办与备忘](./plugins/todo.md) | 跨万年历与禅道日报共享的待办日程、逾期统计、定时提醒与一键转入日报草稿 |
 | 随手便签 | [随手便签](./plugins/scratchpad.md) | 全局 `⌃⌥⌘N` 悬浮便签、剪贴板历史监听、常用片段库、JSON 美化/压缩及转待办/转日报 |
 | 本地仓库工作台 | [代码仓库](./plugins/workspace.md) | 汇总本地 Git 仓库分支、未提交/未推送状态与关联项目，一键启动编辑器/终端/AI 对话 |
-| 研发工具箱 | [研发工具](./plugins/devtools.md) | 本地 TCP 监听端口查看与安全 Kill、时间戳/JWT/编解码/哈希与文本 Diff |
+| 研发工具箱 | [研发工具](./plugins/devtools.md) | 本地服务启停、TCP 端口安全管理、HTTP / cURL 重放、Hosts 环境切换与时间戳/JWT/编解码/Diff |
 | 宿主应用 | [工作台主应用](./apps/ironbowl.md) · [独立版万年历](./apps/standalone-calendar.md) | 窗口、菜单栏、程序坞策略、开机自启与双应用数据共享 |
 | 开发与测试 | [开发与测试指南](./development/getting-started.md) · [插件开发指南](./development/plugin-guide.md) | XcodeGen、`xcodebuild`、`swift test` 与新插件接入步骤 |
 

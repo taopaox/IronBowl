@@ -223,6 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         logoStatusItemController?.stop()
+        app?.stopAllPlugins()
         app?.settings.flushDeferredWrites()
     }
 }

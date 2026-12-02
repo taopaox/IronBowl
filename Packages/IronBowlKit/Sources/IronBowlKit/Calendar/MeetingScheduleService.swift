@@ -416,6 +416,13 @@ public final class MeetingScheduleService {
         eventsByDay[WorkCalendar.dayString(date)] ?? []
     }
 
+    /// 返回指定时刻正在进行中的非全天会议（同时存在多个时取最早开始的）。
+    public func ongoingMeeting(at now: Date = Date()) -> MeetingEvent? {
+        events(on: now)
+            .filter { $0.isOngoing(at: now) }
+            .min { $0.startDate < $1.startDate }
+    }
+
     /// 查找当前正在进行中或即将开始（`withinMinutes` 内）的会议。
     public func nextUpcomingMeeting(now: Date = Date(), withinMinutes: Int = 60) -> MeetingEvent? {
         let todayEvents = events(on: now).filter { !$0.isAllDay }

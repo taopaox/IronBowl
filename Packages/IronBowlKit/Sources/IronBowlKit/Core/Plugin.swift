@@ -58,9 +58,9 @@ public protocol IronBowlPlugin: AnyObject {
     func handleHomeInput(_ text: String) async -> String?
     /// 供全局 ⌘K 命令面板展示的插件直达子命令。
     var paletteCommands: [PaletteCommand] { get }
-    /// 判断首页「今天」AI 对话是否应交由本插件按工作台业务规则处理。
+    /// 判断「Agent」对话页的 AI 对话是否应交由本插件按工作台业务规则处理。
     func canHandleChatIntent(_ text: String) -> Bool
-    /// 按工作台业务规则处理首页对话意图，并通过 `onProgress` 实时上报执行步骤。
+    /// 按工作台业务规则处理「Agent」对话页的对话意图，并通过 `onProgress` 实时上报执行步骤。
     func handleChatIntent(
         _ text: String,
         onProgress: @escaping @MainActor (ChatActivityItem) -> Void
@@ -329,7 +329,7 @@ public final class PluginContext {
     public let openPlugin: (String) -> Void
     /// 打开设置窗口，可指定页面 id。
     public let openSettings: (String?) -> Void
-    /// 切换到首页「今天」并绑定指定工作目录发起对话。
+    /// 切换到「Agent」对话页并绑定指定工作目录发起对话。
     public let openChatInWorkspace: (String) -> Void
     /// 从万年历等解耦插件向禅道日报写入外部草稿（独立版万年历中为 nil）。
     public let appendDailyLogDraft: ((_ work: String, _ hours: Double, _ date: Date) -> Bool)?

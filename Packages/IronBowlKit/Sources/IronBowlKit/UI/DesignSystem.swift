@@ -588,6 +588,7 @@ public extension EnvironmentValues {
 public enum DSSloganStyle: Sendable {
     case hero
     case sidebar
+    case compact
     case banner
     case inline
 }
@@ -634,6 +635,22 @@ public struct DSSloganView: View {
                 .overlay(alignment: .leading) {
                     Capsule()
                         .fill(DS.brand.opacity(0.75))
+                        .frame(width: 2)
+                        .padding(.vertical, 1.5)
+                }
+
+        case .compact:
+            Text(text)
+                .font(DS.serif(10.5, .medium))
+                .tracking(0.1)
+                .foregroundStyle(DS.textTertiary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .padding(.leading, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(DS.brand.opacity(0.65))
                         .frame(width: 2)
                         .padding(.vertical, 1.5)
                 }

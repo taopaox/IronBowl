@@ -62,7 +62,7 @@
 
 - 兼容企业版 biz4.x `effort` 模块与开源版 `task-recordEstimate`：登录后读取 `user.rights` 判断 `supportsEffortModule`，也可在请求响应中动态回退。
 - 每次提交工时前记录该任务既有条目数，提交后立即回查 `estimates(taskID:)` 确认新工时写入成功并记录远端工时记录 ID（`remoteEstimateID`），否则抛出 `ZentaoError.submitNotVerified`。
-- **已入账日报修改与删除**：在手账页 `JournalRecordedCard`、首页/对话日报卡片 `ZentaoDailyChatCard` 及月历右侧单日明细 `EffortCalendarDayInspector` 中均支持内联修改（工作内容、消耗工时、剩余工时、加班标记）与确认删除；调用企业版 `effort-edit-{id}.json` / `effort-delete-{id}-yes.json` 或开源版 `task-editEstimate-{id}.json` / `task-deleteEstimate-{id}-yes.json` 并回查验证生效后，同步更新本地 `zentaoSubmission`、内存缓存及 `JournalHighlight` 重点标记。
+- **已入账日报修改与删除**：在手账页 `JournalRecordedCard`、首页/对话日报卡片 `ZentaoDailyChatCard` 及月历右侧单日明细 `EffortCalendarDayInspector` 中均支持内联修改（所属项目与任务、工作内容、消耗工时、剩余工时、加班标记）与确认删除；未切换项目/任务时调用企业版 `effort-edit-{id}.json` 或开源版 `task-editEstimate-{id}.json` 就地更新并回查，切换所属项目/任务时先在新任务写入并校验成功再删除原记录，同时同步更新本地 `zentaoSubmission`、内存缓存及 `JournalHighlight` 重点标记。
 - 所有请求的脱敏摘要写入 `~/Library/Application Support/IronBowl/logs/zentao.log`。
 
 ## 常用设置键（`LogKeys`）

@@ -193,11 +193,11 @@ struct LogStore {
     }
 
     @discardableResult
-    func updateSubmission(id: Int64, hours: Double, left: Double, work: String, isOvertime: Bool) -> Bool {
+    func updateSubmission(id: Int64, taskID: Int, hours: Double, left: Double, work: String, isOvertime: Bool) -> Bool {
         (try? db.pool.write { db in
             try db.execute(
-                sql: "UPDATE zentaoSubmission SET hours = ?, left = ?, work = ?, isOvertime = ? WHERE id = ?",
-                arguments: [hours, left, work, isOvertime, id]
+                sql: "UPDATE zentaoSubmission SET taskID = ?, hours = ?, left = ?, work = ?, isOvertime = ? WHERE id = ?",
+                arguments: [taskID, hours, left, work, isOvertime, id]
             )
         }) != nil
     }

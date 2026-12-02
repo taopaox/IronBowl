@@ -681,6 +681,68 @@ final class LogModel {
         return "禅道日志"
     }
 
+    func entryProjectAndTitle(_ entry: DraftEntry) -> String {
+        if let t = task(entry.taskID) {
+            return "\(t.projectName) · #\(t.id) \(t.name)"
+        }
+        return entryTitle(entry)
+    }
+
+    func suggestedLeft(forNewTaskID newTaskID: Int?, original: DraftEntry, hours: Double) -> Double {
+        if newTaskID == original.taskID {
+            return max(0, original.left)
+        }
+        if let t = task(newTaskID) {
+            return max(0, t.left - hours)
+        }
+        return 0
+    }
+
+    func recordedTaskPickerOptions(for entry: DraftEntry) -> [DSPickerOption<Int?>] {
+        var options: [DSPickerOption<Int?>] = []
+        if let currentID = entry.taskID {
+            if !openTasks.contains(where: { $0.id == currentID }) {
+                if let t = task(currentID) {
+                    options.append(DSPickerOption(
+                        Int?.some(currentID),
+                        title: "#\(t.id) \(t.name)",
+                        subtitle: "\(t.projectName)（\(t.statusText)）",
+                        triggerTitle: "\(t.projectName) · #\(t.id) \(t.name)"
+                    ))
+                } else {
+                    let title = entry.taskTitle.flatMap { $0.isEmpty ? nil : $0 }
+                    let label = title.map { "#\(currentID) \($0)" } ?? "#\(currentID)"
+                    options.append(DSPickerOption(
+                        Int?.some(currentID),
+                        title: label,
+                        subtitle: "当前记录任务",
+                        triggerTitle: label
+                    ))
+                }
+            }
+        } else {
+            let title = entry.taskTitle.flatMap { $0.isEmpty ? nil : $0 } ?? "当前非任务记录"
+            options.append(DSPickerOption(
+                nil,
+                title: title,
+                subtitle: "保持原关联对象不变",
+                triggerTitle: title
+            ))
+        }
+
+        options += projects.flatMap { p in
+            openTasks.filter { $0.projectID == p.id }.map {
+                DSPickerOption(
+                    Int?.some($0.id),
+                    title: "#\($0.id) \($0.name)",
+                    subtitle: p.name,
+                    triggerTitle: "\(p.name) · #\($0.id) \($0.name)"
+                )
+            }
+        }
+        return options
+    }
+
     private func syncRecordedIntoDrafts() {
         syncCurrentPendingFromDrafts()
         loadDraftsForCurrentDate()
@@ -989,12 +1051,17 @@ final class LogModel {
     func updateRecordedEntry(
         _ original: DraftEntry,
         forDateString ds: String,
+        taskID: Int?,
         hours: Double,
         left: Double,
         work: String,
         isOvertime: Bool
     ) async -> String? {
         guard !updatingRecordedIDs.contains(original.id) else { return "正在保存中，请稍候" }
+        let isTaskChanged = (taskID != original.taskID)
+        if isTaskChanged && taskID == nil {
+            return "请选择目标项目与任务"
+        }
         let trimmedWork = work.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedWork.isEmpty else { return "工作内容不能为空" }
         guard hours.isFinite && hours > 0 else { return "消耗工时必须大于 0" }
@@ -1019,26 +1086,97 @@ final class LogModel {
                     resolvedObjectType = matched.objectType
                     resolvedObjectID = matched.objectID ?? (matched.taskID > 0 ? matched.taskID : resolvedObjectID)
                 }
-                guard let estimateID = resolvedRemoteID else {
-                    let msg = "未在禅道找到该条工时记录 ID，请先点右上角刷新同步后再修改"
-                    errorMessage = msg
-                    return msg
-                }
-                let verified = try await zentao().updateEstimate(
-                    estimateID: estimateID,
-                    taskID: original.taskID,
-                    objectType: resolvedObjectType,
-                    objectID: resolvedObjectID,
-                    date: ds,
-                    consumed: hours,
-                    left: left,
-                    work: trimmedWork
-                )
-                finalHours = verified.consumed
-                finalLeft = verified.left
-                let verifiedWork = verified.work.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !verifiedWork.isEmpty {
-                    finalWork = verifiedWork
+
+                if isTaskChanged, let newTaskID = taskID {
+                    guard let oldEstimateID = resolvedRemoteID else {
+                        let msg = "未在禅道找到原工时记录 ID，请先点右上角刷新同步后再修改项目"
+                        errorMessage = msg
+                        return msg
+                    }
+                    let created = try await zentao().recordEstimate(
+                        taskID: newTaskID,
+                        date: ds,
+                        consumed: hours,
+                        left: left,
+                        work: trimmedWork
+                    )
+                    finalHours = created?.consumed ?? hours
+                    finalLeft = created?.left ?? left
+                    if let createdWork = created?.work.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !createdWork.isEmpty {
+                        finalWork = createdWork
+                    }
+                    let newRemoteID = created?.id
+                    let newObjectType = created?.objectType ?? "task"
+                    let newObjectID = created?.objectID ?? newTaskID
+
+                    do {
+                        try await zentao().deleteEstimate(
+                            estimateID: oldEstimateID,
+                            taskID: original.taskID,
+                            date: ds
+                        )
+                    } catch {
+                        let insertedLocalID = store.add(Submission(
+                            id: nil,
+                            date: ds,
+                            taskID: newTaskID,
+                            hours: finalHours,
+                            left: finalLeft,
+                            work: finalWork,
+                            isOvertime: isOvertime,
+                            submittedAt: Date()
+                        ))
+                        let migratedEntry = DraftEntry(
+                            taskID: newTaskID,
+                            taskTitle: task(newTaskID)?.name,
+                            hours: finalHours,
+                            left: finalLeft,
+                            work: finalWork,
+                            isFallback: newTaskID == settings[LogKeys.fallbackTaskID],
+                            isOvertime: isOvertime,
+                            isRecorded: true,
+                            remoteEstimateID: newRemoteID,
+                            remoteObjectType: newObjectType,
+                            remoteObjectID: newObjectID,
+                            localSubmissionID: insertedLocalID
+                        )
+                        recordedByDate[ds, default: []].append(migratedEntry)
+                        if dateString == ds {
+                            loadDraftsForCurrentDate()
+                        }
+                        refreshTodaySubmitted()
+                        await loadTasks()
+                        let msg = "已在新任务 #\(newTaskID) 写入新日志，但删除原记录 #\(oldEstimateID) 失败：\(error.localizedDescription)，请手动删除原记录"
+                        errorMessage = msg
+                        return msg
+                    }
+
+                    resolvedRemoteID = newRemoteID
+                    resolvedObjectType = newObjectType
+                    resolvedObjectID = newObjectID
+                } else {
+                    guard let estimateID = resolvedRemoteID else {
+                        let msg = "未在禅道找到该条工时记录 ID，请先点右上角刷新同步后再修改"
+                        errorMessage = msg
+                        return msg
+                    }
+                    let verified = try await zentao().updateEstimate(
+                        estimateID: estimateID,
+                        taskID: original.taskID,
+                        objectType: resolvedObjectType,
+                        objectID: resolvedObjectID,
+                        date: ds,
+                        consumed: hours,
+                        left: left,
+                        work: trimmedWork
+                    )
+                    finalHours = verified.consumed
+                    finalLeft = verified.left
+                    let verifiedWork = verified.work.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !verifiedWork.isEmpty {
+                        finalWork = verifiedWork
+                    }
                 }
             } catch {
                 let msg = error.localizedDescription
@@ -1047,18 +1185,28 @@ final class LogModel {
             }
         }
 
+        let resolvedTaskID = taskID ?? original.taskID
         var resolvedLocalID = resolveLocalSubmissionID(for: original, on: ds)
         if let localID = resolvedLocalID {
-            store.updateSubmission(id: localID, hours: finalHours, left: finalLeft, work: finalWork, isOvertime: isOvertime)
-        } else if isOvertime, let tid = original.taskID {
+            if let subTaskID = resolvedTaskID {
+                store.updateSubmission(
+                    id: localID,
+                    taskID: subTaskID,
+                    hours: finalHours,
+                    left: finalLeft,
+                    work: finalWork,
+                    isOvertime: isOvertime
+                )
+            }
+        } else if (isOvertime || isTaskChanged), let subTaskID = resolvedTaskID {
             resolvedLocalID = store.add(Submission(
                 id: nil,
                 date: ds,
-                taskID: tid,
+                taskID: subTaskID,
                 hours: finalHours,
                 left: finalLeft,
                 work: finalWork,
-                isOvertime: true,
+                isOvertime: isOvertime,
                 submittedAt: Date()
             ))
         }
@@ -1072,6 +1220,9 @@ final class LogModel {
         }
 
         if var list = recordedByDate[ds], let idx = list.firstIndex(where: { $0.id == original.id }) {
+            list[idx].taskID = taskID
+            list[idx].taskTitle = task(taskID)?.name ?? (isTaskChanged ? nil : original.taskTitle)
+            list[idx].isFallback = (taskID != nil && taskID == settings[LogKeys.fallbackTaskID])
             list[idx].hours = finalHours
             list[idx].left = finalLeft
             list[idx].work = finalWork
@@ -1089,7 +1240,9 @@ final class LogModel {
         if isConfigured {
             await loadTasks()
         }
-        if isConfigured && abs(finalLeft - left) > 0.01 {
+        if isTaskChanged {
+            message = isConfigured ? "已更新项目与任务并同步禅道" : "已更新本地日报项目与内容"
+        } else if isConfigured && abs(finalLeft - left) > 0.01 {
             message = "已更新禅道日报记录（禅道保持剩余工时 \(hoursText(finalLeft))h）"
         } else {
             message = isConfigured ? "已更新禅道日报记录" : "已更新本地日报记录"

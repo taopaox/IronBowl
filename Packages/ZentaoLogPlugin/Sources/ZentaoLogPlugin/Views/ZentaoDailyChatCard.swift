@@ -477,6 +477,7 @@ private struct RecordedDraftChatRow: View {
     let onFeedback: (String?, String?) -> Void
 
     @State private var isEditing = false
+    @State private var editTaskID: Int?
     @State private var editWork = ""
     @State private var editHours = 1.0
     @State private var editLeft = 0.0
@@ -489,11 +490,20 @@ private struct RecordedDraftChatRow: View {
     }
 
     private var taskTitleText: String {
-        if let task = model.task(entry.taskID) { return "#\(task.id) \(task.name)" }
-        if let id = entry.taskID, let title = entry.taskTitle, !title.isEmpty { return "#\(id) \(title)" }
-        if let title = entry.taskTitle, !title.isEmpty { return title }
-        if let id = entry.taskID { return "#\(id)" }
-        return "未关联任务"
+        model.entryProjectAndTitle(entry)
+    }
+
+    private var editTaskTriggerText: String {
+        if let task = model.task(editTaskID) {
+            return "\(task.projectName) · #\(task.id) \(task.name)"
+        }
+        if let id = editTaskID {
+            if let title = entry.taskTitle, !title.isEmpty, id == entry.taskID {
+                return "#\(id) \(title)"
+            }
+            return "#\(id)"
+        }
+        return entry.taskTitle.flatMap { $0.isEmpty ? nil : $0 } ?? "选择项目与任务"
     }
 
     var body: some View {
@@ -554,12 +564,16 @@ private struct RecordedDraftChatRow: View {
                     .foregroundStyle(DS.success)
 
                 Button {
+                    editTaskID = entry.taskID
                     editWork = entry.work
                     editHours = max(0.5, entry.hours)
                     editLeft = max(0, entry.left)
                     editOvertime = entry.isOvertime
                     rowError = nil
                     isEditing = true
+                    if model.isConfigured && model.openTasks.isEmpty && !model.isLoadingTasks {
+                        Task { await model.loadTasks() }
+                    }
                 } label: {
                     Label("修改", systemImage: "pencil")
                         .font(DS.font(11, .medium))
@@ -571,7 +585,7 @@ private struct RecordedDraftChatRow: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isSaving)
-                .help("修改这条已入账日报并同步禅道")
+                .help("修改已入账的项目/任务、内容与工时并同步禅道")
 
                 Button {
                     confirmDelete = true
@@ -600,12 +614,47 @@ private struct RecordedDraftChatRow: View {
     }
 
     private var editBody: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let isTaskChanged = editTaskID != entry.taskID
+        let missingTargetTask = isTaskChanged && editTaskID == nil
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text(taskTitleText)
-                    .font(DS.font(12, .medium))
-                    .foregroundStyle(DS.text)
-                    .lineLimit(1)
+                Menu {
+                    if model.openTasks.isEmpty {
+                        Text("暂无可选任务（请先同步禅道任务）")
+                    } else {
+                        ForEach(model.projects, id: \.id) { proj in
+                            let projTasks = model.openTasks.filter { $0.projectID == proj.id }
+                            if !projTasks.isEmpty {
+                                Section(proj.name) {
+                                    ForEach(projTasks) { task in
+                                        Button("#\(task.id) \(task.name)") {
+                                            editTaskID = task.id
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(editTaskTriggerText)
+                            .font(DS.font(12, .medium))
+                            .foregroundStyle(DS.text)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Image(systemName: "chevron.down")
+                            .font(DS.font(9.5, .semibold))
+                            .foregroundStyle(DS.textTertiary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(DS.card, in: .rect(cornerRadius: 6))
+                    .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(DS.border) }
+                }
+                .menuStyle(.borderlessButton)
+                .frame(maxWidth: 340, alignment: .leading)
+                .disabled(isSaving)
+
                 Text("修改已入账")
                     .font(DS.font(10.5, .medium))
                     .foregroundStyle(DS.warning)
@@ -616,6 +665,12 @@ private struct RecordedDraftChatRow: View {
                 if isSaving {
                     ProgressView().controlSize(.mini)
                 }
+            }
+
+            if isTaskChanged {
+                Text("切换项目/任务将迁移至新任务并删除原记录")
+                    .font(DS.font(11))
+                    .foregroundStyle(DS.warning)
             }
 
             TextField("填写工作内容…", text: $editWork, axis: .vertical)
@@ -689,7 +744,7 @@ private struct RecordedDraftChatRow: View {
                 }
                 .buttonStyle(.dsPrimary)
                 .controlSize(.small)
-                .disabled(isSaving || editWork.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editHours <= 0)
+                .disabled(isSaving || missingTargetTask || editWork.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editHours <= 0)
             }
 
             if let rowError {
@@ -697,6 +752,9 @@ private struct RecordedDraftChatRow: View {
                     .font(DS.font(11))
                     .foregroundStyle(DS.danger)
             }
+        }
+        .onChange(of: editTaskID) { _, nextID in
+            editLeft = model.suggestedLeft(forNewTaskID: nextID, original: entry, hours: editHours)
         }
     }
 
@@ -706,6 +764,7 @@ private struct RecordedDraftChatRow: View {
             if let err = await model.updateRecordedEntry(
                 entry,
                 forDateString: dateString,
+                taskID: editTaskID,
                 hours: editHours,
                 left: editLeft,
                 work: editWork,

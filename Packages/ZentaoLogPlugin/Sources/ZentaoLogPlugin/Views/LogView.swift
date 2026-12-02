@@ -1080,6 +1080,7 @@ private struct JournalRecordedCard: View {
     let palette: JournalPalette
 
     @State private var isEditing = false
+    @State private var editTaskID: Int?
     @State private var editWork = ""
     @State private var editHours = 1.0
     @State private var editLeft = 0.0
@@ -1100,11 +1101,7 @@ private struct JournalRecordedCard: View {
     }
 
     private var recordedTitle: String {
-        if let task = model.task(entry.taskID) { return "#\(task.id) \(task.name)" }
-        if let id = entry.taskID, let title = entry.taskTitle { return "#\(id) \(title)" }
-        if let title = entry.taskTitle { return title }
-        if let id = entry.taskID { return "#\(id)" }
-        return "禅道日志"
+        model.entryProjectAndTitle(entry)
     }
 
     var body: some View {
@@ -1193,7 +1190,7 @@ private struct JournalRecordedCard: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isSaving)
-                .help("修改已入账的工作内容与工时并同步禅道")
+                .help("修改已入账的项目/任务、内容与工时并同步禅道")
 
                 Button {
                     confirmDelete = true
@@ -1216,17 +1213,27 @@ private struct JournalRecordedCard: View {
     }
 
     private var editBody: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        let isTaskChanged = editTaskID != entry.taskID
+        let missingTargetTask = isTaskChanged && editTaskID == nil
+        return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
-                Text(recordedTitle)
-                    .font(DS.font(12.5, .semibold))
-                    .foregroundStyle(palette.ink)
-                    .lineLimit(1)
+                DSPicker(
+                    selection: $editTaskID,
+                    options: model.recordedTaskPickerOptions(for: entry),
+                    width: 270
+                )
+                .disabled(isSaving)
                 Tag("修改已入账", color: palette.stampAmber)
                 Spacer(minLength: 4)
                 if isSaving {
                     ProgressView().controlSize(.small)
                 }
+            }
+
+            if isTaskChanged {
+                Text("切换项目/任务后将在新任务写入记录并删除原记录")
+                    .font(DS.font(11.5))
+                    .foregroundStyle(palette.stampAmber)
             }
 
             TextEditor(text: $editWork)
@@ -1284,18 +1291,25 @@ private struct JournalRecordedCard: View {
                     saveEdits()
                 }
                 .buttonStyle(.journalPrimary(tint: palette.stampGreen))
-                .disabled(isSaving || editWork.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editHours <= 0)
+                .disabled(isSaving || missingTargetTask || editWork.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editHours <= 0)
             }
+        }
+        .onChange(of: editTaskID) { _, nextID in
+            editLeft = model.suggestedLeft(forNewTaskID: nextID, original: entry, hours: editHours)
         }
     }
 
     private func startEditing() {
+        editTaskID = entry.taskID
         editWork = entry.work
         editHours = max(0.5, entry.hours)
         editLeft = max(0, entry.left)
         editOvertime = entry.isOvertime
         localError = nil
         isEditing = true
+        if model.isConfigured && model.openTasks.isEmpty && !model.isLoadingTasks {
+            Task { await model.loadTasks() }
+        }
     }
 
     private func saveEdits() {
@@ -1304,6 +1318,7 @@ private struct JournalRecordedCard: View {
             if let err = await model.updateRecordedEntry(
                 entry,
                 forDateString: dateString,
+                taskID: editTaskID,
                 hours: editHours,
                 left: editLeft,
                 work: editWork,

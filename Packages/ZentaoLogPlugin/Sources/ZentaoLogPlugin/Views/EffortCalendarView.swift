@@ -742,6 +742,7 @@ private struct EffortCalendarInspectorEntryCard: View {
     let palette: JournalPalette
 
     @State private var isEditing = false
+    @State private var editTaskID: Int?
     @State private var editWork = ""
     @State private var editHours = 1.0
     @State private var editLeft = 0.0
@@ -756,23 +757,35 @@ private struct EffortCalendarInspectorEntryCard: View {
     var body: some View {
         let p = palette
         let accent = isEditing ? p.stampAmber : (isDraft ? p.stampAmber : (entry.isOvertime ? p.stampPurple : p.stampGreen))
-        let title = model.entryTitle(entry)
+        let title = model.entryProjectAndTitle(entry)
         let trimmed = entry.work.trimmingCharacters(in: .whitespacesAndNewlines)
         let isHighlighted = JournalHighlight.isHighlighted(date: dateString, work: entry.work, in: model.settings)
+        let isTaskChanged = editTaskID != entry.taskID
+        let missingTargetTask = isTaskChanged && editTaskID == nil
 
         VStack(alignment: .leading, spacing: 6) {
             if isEditing {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 5) {
                         Tag("修改已入账", color: p.stampAmber)
-                        Text(title)
-                            .font(DS.font(11))
-                            .foregroundStyle(p.inkSecondary)
-                            .lineLimit(1)
                         Spacer(minLength: 2)
                         if isSaving {
                             ProgressView().controlSize(.mini)
                         }
+                    }
+
+                    DSPicker(
+                        selection: $editTaskID,
+                        options: model.recordedTaskPickerOptions(for: entry),
+                        width: 244,
+                        menuWidth: 320
+                    )
+                    .disabled(isSaving)
+
+                    if isTaskChanged {
+                        Text("将迁至新任务并删除原记录")
+                            .font(DS.font(11))
+                            .foregroundStyle(p.stampAmber)
                     }
 
                     TextEditor(text: $editWork)
@@ -825,6 +838,7 @@ private struct EffortCalendarInspectorEntryCard: View {
                                 if let err = await model.updateRecordedEntry(
                                     entry,
                                     forDateString: dateString,
+                                    taskID: editTaskID,
                                     hours: editHours,
                                     left: editLeft,
                                     work: editWork,
@@ -837,7 +851,7 @@ private struct EffortCalendarInspectorEntryCard: View {
                             }
                         }
                         .buttonStyle(.journalPrimary(tint: p.stampGreen))
-                        .disabled(isSaving || editWork.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editHours <= 0)
+                        .disabled(isSaving || missingTargetTask || editWork.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || editHours <= 0)
                     }
 
                     if let localError {
@@ -845,6 +859,9 @@ private struct EffortCalendarInspectorEntryCard: View {
                             .font(DS.font(11))
                             .foregroundStyle(p.stampRed)
                     }
+                }
+                .onChange(of: editTaskID) { _, nextID in
+                    editLeft = model.suggestedLeft(forNewTaskID: nextID, original: entry, hours: editHours)
                 }
             } else {
                 HStack(alignment: .top, spacing: 8) {
@@ -889,12 +906,16 @@ private struct EffortCalendarInspectorEntryCard: View {
 
                     if !isDraft {
                         Button {
+                            editTaskID = entry.taskID
                             editWork = entry.work
                             editHours = max(0.5, entry.hours)
                             editLeft = max(0, entry.left)
                             editOvertime = entry.isOvertime
                             localError = nil
                             isEditing = true
+                            if model.isConfigured && model.openTasks.isEmpty && !model.isLoadingTasks {
+                                Task { await model.loadTasks() }
+                            }
                         } label: {
                             Image(systemName: "pencil")
                                 .font(DS.font(11))
@@ -902,7 +923,7 @@ private struct EffortCalendarInspectorEntryCard: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(isSaving)
-                        .help("修改已入账日报并同步禅道")
+                        .help("修改已入账的项目/任务、内容与工时并同步禅道")
 
                         Button {
                             confirmDelete = true

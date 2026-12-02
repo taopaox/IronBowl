@@ -817,10 +817,11 @@ import Testing
         submittedAt: Date()
     )))
 
-    #expect(store.updateSubmission(id: id, hours: 5.5, left: 4.5, work: "修订后日志", isOvertime: true))
+    #expect(store.updateSubmission(id: id, taskID: 202, hours: 5.5, left: 4.5, work: "修订后日志", isOvertime: true))
     let updated = store.submissions(on: "2026-12-02")
     #expect(updated.count == 1)
     #expect(updated[0].id == id)
+    #expect(updated[0].taskID == 202)
     #expect(updated[0].hours == 5.5)
     #expect(updated[0].left == 4.5)
     #expect(updated[0].work == "修订后日志")
@@ -868,39 +869,56 @@ import Testing
 
     let model = LogModel(context: ctx)
     model.lastScan = Date()
+    model.tasks = [
+        ZentaoTask(id: 205, name: "首页改造", projectID: 1, projectName: "饭碗客户端", status: "doing", left: 10, consumed: 6),
+        ZentaoTask(id: 309, name: "数据看板", projectID: 2, projectName: "数据平台", status: "doing", left: 12, consumed: 0),
+    ]
+    ctx.settings[LogKeys.fallbackTaskID] = 309
     let original = try #require(model.recordedDrafts.first)
+
+    let pickerOptions = model.recordedTaskPickerOptions(for: original)
+    #expect(pickerOptions.count == 2)
+    #expect(model.entryProjectAndTitle(original) == "饭碗客户端 · #205 首页改造")
+    #expect(model.suggestedLeft(forNewTaskID: 309, original: original, hours: 7.5) == 4.5)
 
     JournalHighlight.toggle(date: todayDS, work: original.work, in: ctx.settings)
     #expect(JournalHighlight.isHighlighted(date: todayDS, work: "1. 完成首页改造", in: ctx.settings))
 
     // 非法输入校验
-    let emptyErr = await model.updateRecordedEntry(original, forDateString: todayDS, hours: 6, left: 4, work: "   ", isOvertime: false)
+    let emptyErr = await model.updateRecordedEntry(original, forDateString: todayDS, taskID: 205, hours: 6, left: 4, work: "   ", isOvertime: false)
     #expect(emptyErr != nil)
-    let zeroHoursErr = await model.updateRecordedEntry(original, forDateString: todayDS, hours: 0, left: 4, work: "内容", isOvertime: false)
+    let zeroHoursErr = await model.updateRecordedEntry(original, forDateString: todayDS, taskID: 205, hours: 0, left: 4, work: "内容", isOvertime: false)
     #expect(zeroHoursErr != nil)
+    let nilTaskChangeErr = await model.updateRecordedEntry(original, forDateString: todayDS, taskID: nil, hours: 6, left: 4, work: "内容", isOvertime: false)
+    #expect(nilTaskChangeErr != nil)
 
-    // 正常修改：保持 entry.id，更新数据库并迁移荧光笔标记
+    // 正常修改并切换项目与任务：保持 entry.id，更新数据库并迁移荧光笔标记
     let err = await model.updateRecordedEntry(
         original,
         forDateString: todayDS,
+        taskID: 309,
         hours: 7.5,
-        left: 2.5,
+        left: 4.5,
         work: "1. 完成首页自适应改版",
         isOvertime: true
     )
     #expect(err == nil)
     #expect(model.recordedDrafts.count == 1)
     #expect(model.recordedDrafts[0].id == original.id)
+    #expect(model.recordedDrafts[0].taskID == 309)
+    #expect(model.recordedDrafts[0].taskTitle == "数据看板")
+    #expect(model.recordedDrafts[0].isFallback)
     #expect(model.recordedDrafts[0].hours == 7.5)
-    #expect(model.recordedDrafts[0].left == 2.5)
+    #expect(model.recordedDrafts[0].left == 4.5)
     #expect(model.recordedDrafts[0].work == "1. 完成首页自适应改版")
     #expect(model.recordedDrafts[0].isOvertime)
     #expect(!JournalHighlight.isHighlighted(date: todayDS, work: "1. 完成首页改造", in: ctx.settings))
     #expect(JournalHighlight.isHighlighted(date: todayDS, work: "1. 完成首页自适应改版", in: ctx.settings))
 
-    // 重新加载后仍保持修改结果
+    // 重新加载后仍保持修改后的项目任务与内容
     let reloaded = LogModel(context: try makeContext())
     #expect(reloaded.recordedDrafts.count == 1)
+    #expect(reloaded.recordedDrafts[0].taskID == 309)
     #expect(reloaded.recordedDrafts[0].hours == 7.5)
     #expect(reloaded.recordedDrafts[0].work == "1. 完成首页自适应改版")
     #expect(reloaded.recordedDrafts[0].isOvertime)

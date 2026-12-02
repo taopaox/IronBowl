@@ -16,9 +16,9 @@ struct TodayView: View {
 
     /// 达到该内容宽度才启用左右双栏。
     /// 主栏需容纳禅道日报交互卡片（约 600pt），低于此宽度时单列更易读。
-    private static let twoColumnMinWidth: CGFloat = 900
+    private static let twoColumnMinWidth: CGFloat = 940
     /// 双栏模式下右侧上下文栏宽度。
-    private static let sideColumnWidth: CGFloat = 288
+    private static let sideColumnWidth: CGFloat = 320
 
     private var currentNow: Date {
         let _ = app.now
@@ -41,28 +41,31 @@ struct TodayView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     greetingHeader(now: now)
                     TodayQuickCaptureBar(app: app, todayString: todayDS, compact: contentWidth < 520)
-                    TodayWorkStatusCard(app: app, now: now)
 
                     if isTwoColumn {
+                        // 左：要处理的事 + 概览；右：上班状态与上下文。两栏高度大致均衡，避免一侧大片留白。
                         HStack(alignment: .top, spacing: 16) {
                             VStack(alignment: .leading, spacing: 16) {
                                 primaryPanels(now: now, todayString: todayDS)
+                                TodayOverviewSection(app: app)
+                                quickActionsSection
                             }
                             .frame(maxWidth: .infinity, alignment: .topLeading)
 
                             VStack(alignment: .leading, spacing: 16) {
+                                TodayWorkStatusCard(app: app, now: now)
                                 contextPanels(now: now)
                             }
                             .frame(width: DS.s(Self.sideColumnWidth), alignment: .topLeading)
                         }
                     } else {
+                        TodayWorkStatusCard(app: app, now: now)
                         singleColumnPanels(now: now, todayString: todayDS)
+                        TodayOverviewSection(app: app)
+                        quickActionsSection
                     }
-
-                    TodayOverviewSection(app: app)
-                    quickActionsSection
                 }
-                .frame(maxWidth: 1120, alignment: .leading)
+                .frame(maxWidth: 1360, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { proxy in
                     proxy.size.width
                 } action: { width in
@@ -675,7 +678,7 @@ private struct TodayWorkStatusCard: View {
             .frame(height: 6)
             .animation(.easeOut(duration: 0.3), value: clamped)
 
-            HStack(spacing: 14) {
+            TodayFlowLayout(spacing: 14) {
                 Label(
                     clockIn.map { "上班打卡 \(WorkCalendar.hmText($0))" } ?? "上班 \(cal.onWorkTimeText(on: now))",
                     systemImage: "sunrise"
